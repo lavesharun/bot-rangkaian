@@ -2524,6 +2524,7 @@ def langkah_contoh(nama_rangkaian):
         "# 1 kata khasnya saja, contoh: tunggu teks okee\n"
         "# tunggu teks <x> <y> <kata> = nunggu kata di sekitar titik,\n"
         "# contoh: tunggu teks 540 1845 Presence\n"
+        "# (tunggu text pakai x juga boleh, sama saja)\n"
         "# tap <x> <y> = klik titik itu, contoh: tap 540 1845\n"
         "# ketik <teks> = nulis di kolom teks, contoh: ketik Halo\n"
         "# Baris diawali # dan baris kosong diabaikan.\n"
@@ -2653,8 +2654,10 @@ def parse_langkah(baris):
 
     - "tunggu 10" / "tunggu 10 detik" -> ("tunggu_detik", 10.0)
     - "tunggu teks Presence"          -> ("tunggu_teks", "Presence")
+      ("tunggu text ..." juga boleh, sama persis)
     - "tunggu teks 540 1845 Presence" -> ("tunggu_teks_titik",
                                           (540, 1845, "Presence"))
+      ("tunggu text 540 1845 ..." juga boleh)
     - "tap 540 1845"                  -> ("tap", (540, 1845))
     - "ketik Halo semua"              -> ("ketik", "Halo semua")
     - selain itu nama tombol         -> ("tombol", "Masuk")
@@ -2663,14 +2666,14 @@ def parse_langkah(baris):
     """
     teks = str(baris or "").strip()
     cocok = re.fullmatch(
-        r"tunggu\s+teks\s+([0-9]+)[ ,]+([0-9]+)\s+(.+)",
+        r"tunggu\s+te(?:ks|xt)\s+([0-9]+)[ ,]+([0-9]+)\s+(.+)",
         teks, re.IGNORECASE)
     if cocok:
         return ("tunggu_teks_titik",
                 (int(cocok.group(1)), int(cocok.group(2)),
                  cocok.group(3).strip()))
     cocok = re.fullmatch(
-        r"tunggu\s+teks\s+(.+)", teks, re.IGNORECASE)
+        r"tunggu\s+te(?:ks|xt)\s+(.+)", teks, re.IGNORECASE)
     if cocok:
         return "tunggu_teks", cocok.group(1).strip()
     cocok = re.fullmatch(
