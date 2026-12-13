@@ -39,8 +39,10 @@
 #        balas nomornya, bot pencet titik nomor itu.
 #        Cari kata "def do_tandai".
 #  13. rangkaian              <- /rangkaian pencet tombol berurutan
-#        langkahnya kamu edit sendiri di LANGKAH_RANGKAIAN
-#        dekat TITIK TOMBOL. Cari kata "LANGKAH_RANGKAIAN".
+#        langkahnya kamu edit sendiri di file langkah.txt
+#        di folder bot (satu baris satu perintah: nama tombol,
+#        "tunggu <detik>", atau "tunggu teks <tulisan>").
+#        File itu tidak ketimpa update bot. Cari "langkah.txt".
 #  14. jadwal                 <- JADWAL jam + nama profil, thread
 #        penjaga jam cek tiap 20 detik. Jadwal juga bisa
 #        ditambah/dihapus lewat Telegram: /tambahjadwal,
@@ -89,6 +91,11 @@ JADWAL_PATH = os.path.join(BASE_DIR, "jadwal.json")
 # (/tambahjadwal atau tombol ➕ Tambah Jadwal). Persisten di file
 # ini, digabung dengan JADWAL bawaan di bot.py pas dicek.
 JADWAL_USER_PATH = os.path.join(BASE_DIR, "jadwal-user.json")
+# Langkah rangkaian yang diedit user sendiri, satu baris satu
+# perintah. File terpisah dari bot.py, jadi update bot (caption
+# /update maupun Update Online) TIDAK menimpa langkah user.
+# Kalau file ini belum ada, bot membuatkan contohnya sendiri.
+LANGKAH_PATH = os.path.join(BASE_DIR, "langkah.txt")
 
 # Nama paket aplikasi. Ini alamat tetapnya, jangan diganti.
 SILUMAN_PKG = "com.siluman.moto"
@@ -196,41 +203,50 @@ CEKPOIN_X = 647
 CEKPOIN_Y = 1918
 #
 # =====================================================================
-# LANGKAH RANGKAIAN  <- INI YANG KAMU EDIT SENDIRI
+# LANGKAH RANGKAIAN  <- DIEDIT DI FILE langkah.txt, BUKAN DI SINI
 # =====================================================================
-# Perintah /rangkaian (atau tombol [Rangkaian] di Kontrol
-# Aplikasi) menjalankan daftar ini berurutan: bot buka Worxspace,
-# tunggu tombol langkah pertama muncul di struktur layar (maks
-# 60 detik, dicek tiap 3 detik; Worxspace loading lama / splash
-# bikin struktur gagal dibaca, itu dicoba lagi, tidak langsung
-# berhenti), pencet titik tengahnya, lanjut
-# langkah berikutnya, sampai habis lalu kirim screenshot.
-# Tombol tidak muncul-muncul = rangkaian berhenti di situ,
-# bot lapor jujur + kirim screenshot, langkah sisanya tidak jalan.
+# Langkah rangkaian sekarang tinggal di file langkah.txt di
+# folder bot yang sama dengan bot.py ini, satu baris satu
+# perintah. File itu TERPISAH dari bot.py, jadi pas bot di-update
+# (caption /update atau Update Online) langkah editanmu TIDAK
+# ketimpa. Kalau langkah.txt belum ada, bot membuatkan contohnya
+# sendiri (Masuk, Presence) pas rangkaian/jadwal pertama dicek.
 #
-# Cara edit:
-#   - Nama tombol tulis PERSIS seperti yang muncul di /struktur.
-#     Cek dulu pakai /struktur di layar yang dimaksud, salin
-#     tulisannya ke sini. Huruf besar/kecil tidak masalah.
-#   - Satu langkah = satu baris, nama di dalam tanda kutip,
-#     diakhiri koma. Contoh di bawah ini cuma contoh:
+# Isi langkah.txt, satu baris satu perintah, contoh:
+#   Masuk
+#   tunggu 10
+#   tunggu teks Presence
+#   Presence
+# Artinya:
+#   - Baris nama tombol (contoh: Masuk) = bot tunggu tombol itu
+#     muncul di struktur layar DAN sudah bisa dipencet, baru
+#     pencet titik tengahnya. Tombol masih abu-abu/disabled =
+#     ditunggu sampai aktif (maks 60 detik). Nama tombol tulis
+#     PERSIS seperti yang muncul di /struktur, huruf besar/kecil
+#     tidak masalah.
+#   - tunggu <detik> (contoh: tunggu 10) = bot diam menunggu
+#     sekian detik, baru lanjut langkah berikutnya.
+#   - tunggu teks <tulisan> (contoh: tunggu teks Presence) =
+#     bot nunggu tulisan itu muncul di layar (dicek dari
+#     struktur, kalau belum ketemu dicek juga pakai OCR),
+#     maks 60 detik, baru lanjut. Tidak muncul = rangkaian
+#     berhenti jujur + screenshot, sisanya tidak jalan.
+#   - Baris kosong dan baris diawali # diabaikan, bebas buat
+#     catatan.
+# Cara edit: buka langkah.txt pakai MT Manager di folder bot,
+# tambah/hapus baris, simpan. Tidak usah update bot, rangkaian
+# berikutnya langsung pakai isi terbaru.
+# Contoh awal di bawah ini cuma dipakai buat membuat langkah.txt
+# pertama kali; sesudah itu yang dipakai isi file-nya.
 LANGKAH_RANGKAIAN = [
     "Masuk",
     "Presence",
 ]
-#   - Tambah langkah: tambah baris baru di dalam kurung siku,
-#     contoh:    "Laporan Kinerja",
-#   - Hapus langkah: hapus barisnya. Urutan baris = urutan pencet.
-#   - Selesai edit: simpan file, kirim ke bot sebagai dokumen
-#     caption /update, lalu kirim /rangkaian buat menjalankan.
-# Hati-hati: tanda kutip dan koma jangan sampai hilang, nanti
-# bot gagal jalan. Nama tombol yang salah tulis = tidak ketemu
-# di struktur, rangkaian berhenti di langkah itu.
 # =====================================================================
 # JADWAL OTOMATIS  <- INI YANG KAMU EDIT SENDIRI
 # =====================================================================
 # Pas jamnya tiba (jam HP), bot ganti ke profil itu, cek profil
-# aktifnya benar, lalu jalanin LANGKAH_RANGKAIAN di atas dan
+# aktifnya benar, lalu jalanin langkah.txt dan
 # kirim screenshot bukti ke owner.
 # Jadwal bawaan SENGAJA KOSONG, tidak ada contoh lagi biar tidak
 # bingung. Isi jadwal sendiri lewat Telegram, tanpa edit file:
@@ -1335,8 +1351,11 @@ def parse_struktur_xml(teks_xml):
     """XML uiautomator -> daftar elemen yang ada tulisannya.
 
     Tiap elemen: tulisan (text atau content-desc), bounds mentah,
-    tengah (titik pencet), bisa_dipencet, kelas. Elemen tanpa
-    tulisan dilewati, karena tidak bisa dicari pakai nama.
+    tengah (titik pencet), bisa_dipencet, enabled, kelas. Elemen
+    tanpa tulisan dilewati, karena tidak bisa dicari pakai nama.
+    enabled=False artinya tombolnya abu-abu/disabled, belum boleh
+    dipencet. Atribut enabled tidak ada = dianggap True (aktif),
+    itu bawaan Android.
     """
     try:
         akar = ET.fromstring(teks_xml)
@@ -1357,6 +1376,7 @@ def parse_struktur_xml(teks_xml):
             "bounds": bounds,
             "tengah": titik_tengah_bounds(bounds),
             "bisa_dipencet": node.get("clickable") == "true",
+            "enabled": node.get("enabled") != "false",
             "kelas": (node.get("class") or "").split(".")[-1],
         })
     return elemen
@@ -1861,13 +1881,15 @@ MENU = ("Bot rangkaian Siluman\n\n"
         "/delay /bantuan /update /updateonline\n"
         "Tambah jadwal: /tambahjadwal 04:16 Moto g45. Hapus: "
         "/hapusjadwal <nomor dari /jadwal>. Langkah diedit di "
-        "LANGKAH_RANGKAIAN di bot.py. Bot ini owner-only.")
+        "file langkah.txt di folder bot, tidak ketimpa update. "
+        "Bot ini owner-only.")
 
 BANTUAN = (
     "Bantuan bot rangkaian Siluman\n\n"
-    "▶️ /rangkaian jalanin LANGKAH_RANGKAIAN sekarang: bot "
-    "buka Worxspace, tunggu tiap tombol muncul di struktur, "
-    "pencet pakai nama, kirim screenshot hasil.\n"
+    "▶️ /rangkaian jalanin langkah.txt sekarang: bot buka "
+    "Worxspace, tunggu tiap tombol muncul dan bisa dipencet "
+    "(masih abu/disabled ditunggu sampai aktif/biru), pencet "
+    "pakai nama, kirim screenshot hasil.\n"
     "🕐 /jadwal lihat daftar jadwal bernomor + status "
     "nyala/mati. Pas jamnya, bot ganti profil sesuai jadwal, "
     "cek profil aktifnya benar, jalanin rangkaian, kirim "
@@ -1885,8 +1907,13 @@ BANTUAN = (
     "nyalakan lagi. Statusnya tersimpan walau bot restart.\n"
     "Tidak ada jadwal contoh bawaan, daftar mulai kosong, "
     "isi sendiri lewat /tambahjadwal atau tombol ➕.\n"
-    "Edit langkah: cari LANGKAH_RANGKAIAN, satu baris satu "
-    "nama tombol persis dari /struktur.\n"
+    "Edit langkah: buka file langkah.txt di folder bot pakai "
+    "MT Manager, satu baris satu perintah. Baris nama tombol "
+    "persis dari /struktur = pencet tombol itu. Baris "
+    "tunggu 10 = diam 10 detik. Baris tunggu teks Presence = "
+    "nunggu tulisan itu muncul (struktur/OCR, maks 60 detik). "
+    "langkah.txt tidak ketimpa update bot; belum ada = bot "
+    "buatkan contoh Masuk/Presence.\n"
     "👤 /ganti pilih profil manual, /profil lihat daftar. "
     "📸 /screenshot foto layar. Perintah bantu lain tetap "
     "ada: /struktur /pencet /tap /tandai /ocr /delay.\n"
@@ -2324,30 +2351,188 @@ def do_tandai_pilih(tg, chat_id, nomor):
 
 
 
-# --- Rangkaian: pencet tombol berurutan dari LANGKAH_RANGKAIAN -----
-# Daftar langkahnya ada di dekat TITIK TOMBOL di atas, diedit user
-# sendiri. Di sini cuma mesinnya: tunggu tombol muncul di struktur,
-# pencet, lanjut. Nama tidak ketemu = berhenti, tidak nebak titik.
+# --- Rangkaian: pencet tombol berurutan dari langkah.txt --------
+# Langkahnya ada di file langkah.txt di folder bot, diedit user
+# sendiri pakai MT Manager. Di sini cuma mesinnya: baca file itu,
+# tunggu tombol muncul + sudah bisa dipencet (enabled, tidak
+# abu-abu), pencet, lanjut. Nama tidak ketemu = berhenti, tidak
+# nebak titik. Tidak ada tombol menu baru buat ini, menu tetap
+# yang sudah ada.
 
-def tunggu_tombol_struktur(nama, timeout=60, interval=3):
-    """Tunggu tombol bernama itu muncul. Elemennya atau None.
+# Isi contoh langkah.txt yang dibuat bot kalau file-nya belum ada.
+LANGKAH_CONTOH = (
+    "# Langkah rangkaian, satu baris satu perintah.\n"
+    "# Nama tombol = bot pencet tombol itu (tunggu sampai aktif).\n"
+    "# tunggu <detik> = bot diam menunggu, contoh: tunggu 10\n"
+    "# tunggu teks <tulisan> = nunggu tulisan muncul di layar,\n"
+    "# contoh: tunggu teks Presence\n"
+    "# Baris diawali # dan baris kosong diabaikan.\n"
+    "Masuk\n"
+    "Presence\n")
 
-    Struktur dibaca ulang tiap interval detik sampai timeout.
-    Worxspace yang masih splash/loading lama sering bikin baca
-    struktur gagal (mis. null root node): itu BUKAN alasan
-    berhenti, coba lagi terus sampai timeout habis. Baru kalau
-    sampai timeout struktur tetap tidak pernah kebaca, lempar
-    StrukturError terakhir biar laporannya jujur. Kalau struktur
-    kebaca tapi tombolnya tidak muncul-muncul, kembalikan None.
-    Yang dikembalikan elemen pertama yang cocok dan ada titiknya,
-    sama urutan kecocokannya dengan /pencet.
+
+def baca_langkah(path=None):
+    """Baca langkah.txt. Kembalikan daftar baris perintahnya.
+
+    File belum ada = bot buatkan contohnya (Masuk, Presence)
+    dulu, lalu baca isinya. File sudah ada = isinya dipakai apa
+    adanya, TIDAK pernah ditimpa bot, jadi editan user aman dari
+    update bot. Baris kosong dan baris diawali # diabaikan.
     """
-    batas = time.monotonic() + timeout
+    path = path or LANGKAH_PATH
+    if not os.path.exists(path):
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(LANGKAH_CONTOH)
+    with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        baris = fh.read().splitlines()
+    return [b.strip() for b in baris
+            if b.strip() and not b.strip().startswith("#")]
+
+
+def parse_langkah(baris):
+    """Satu baris langkah.txt -> (jenis, nilai).
+
+    - "tunggu 10" / "tunggu 10 detik" -> ("tunggu_detik", 10.0)
+    - "tunggu teks Presence"          -> ("tunggu_teks", "Presence")
+    - selain itu nama tombol         -> ("tombol", "Masuk")
+    """
+    teks = str(baris or "").strip()
+    cocok = re.fullmatch(
+        r"tunggu\s+teks\s+(.+)", teks, re.IGNORECASE)
+    if cocok:
+        return "tunggu_teks", cocok.group(1).strip()
+    cocok = re.fullmatch(
+        r"tunggu\s+([0-9]+(?:[.,][0-9]+)?)(?:\s*detik)?",
+        teks, re.IGNORECASE)
+    if cocok:
+        return "tunggu_detik", float(cocok.group(1).replace(",", "."))
+    return "tombol", teks
+
+
+def tunggu_teks_layar(kata, timeout=60, interval=3, baca=None,
+                      baca_ocr=None, tidur=None, sekarang=None):
+    """Tunggu tulisan muncul di layar. True kalau muncul.
+
+    Dicek dari struktur dulu (cepat + pasti), kalau belum ketemu
+    dicek juga pakai OCR (tulisan yang tidak ada di struktur
+    masih bisa kebaca dari gambar). Struktur gagal dibaca pas
+    splash/loading atau OCR gagal = coba lagi, tidak langsung
+    berhenti, sampai timeout habis.
+    """
+    baca = baca or baca_struktur
+    baca_ocr = baca_ocr or baca_tulisan_layar
+    tidur = tidur or time.sleep
+    sekarang = sekarang or time.monotonic
+    batas = sekarang() + timeout
+    while True:
+        try:
+            if cari_elemen_struktur(baca(), kata):
+                return True
+        except Exception:
+            pass  # struktur belum kebaca, lanjut cek OCR / ulangi
+        try:
+            if cari_baris_tulisan(baca_ocr(), kata):
+                return True
+        except Exception:
+            pass  # OCR gagal (mis. tesseract belum ada), ulangi saja
+        sisa = batas - sekarang()
+        if sisa <= 0:
+            return False
+        tidur(min(interval, sisa))
+
+
+def klasifikasi_warna(r, g, b):
+    """Satu pixel -> "biru", "abu", atau None (warna lain).
+
+    Biru = komponen biru jauh lebih tinggi dari merah/hijau,
+    itu tombol aktifnya Worxspace. Abu = R, G, B hampir sama
+    (tidak berwarna) dan terang-sedang, itu isian tombol
+    disabled. Putih (latar/tulisan) dan hitam (tulisan) sengaja
+    None, biar tombol biasa berlatar putih tidak ikut ditunggu.
+    """
+    if b >= 100 and b >= r + 40 and b >= g + 25:
+        return "biru"
+    if max(r, g, b) - min(r, g, b) <= 18 and 70 <= (r + g + b) / 3 <= 225:
+        return "abu"
+    return None
+
+
+def warna_tombol_biru(x, y, bounds=None, data=None):
+    """Tombol di titik itu sudah biru? True/False/None.
+
+    Cadangan buat aplikasi Flutter yang enabled-nya selalu true
+    walau tombolnya masih abu-abu: warna pixel di area tombol
+    dicek dari screenshot sementara (file sementaranya dihapus
+    screenshot_bytes sesudah dibaca, tidak disimpan). Beberapa
+    titik di dalam kotak tombol disampling, bukan cuma tengahnya,
+    biar tulisan putih di tengah tombol tidak menipu.
+    True = sudah biru, boleh pencet. False = masih abu, tunggu.
+    None = tidak bisa dipastikan (Pillow belum ada, screenshot
+    blank, warna lain) = jangan halangi, enabled saja yang
+    dipakai.
+    """
+    try:
+        from PIL import Image
+    except ImportError:
+        return None
+    try:
+        if data is None:
+            data = screenshot_bytes()
+        gambar = Image.open(io.BytesIO(data)).convert("RGB")
+    except Exception:
+        return None
+    lebar, tinggi = gambar.size
+    angka = re.findall(r"-?\d+", bounds or "")
+    if len(angka) == 4:
+        x1, y1, x2, y2 = (int(a) for a in angka)
+    else:
+        x1, y1, x2, y2 = x - 60, y - 30, x + 60, y + 30
+    biru = abu = 0
+    for fx in (0.2, 0.35, 0.5, 0.65, 0.8):
+        for fy in (0.2, 0.35, 0.5, 0.65, 0.8):
+            px = min(max(int(x1 + (x2 - x1) * fx), 0), lebar - 1)
+            py = min(max(int(y1 + (y2 - y1) * fy), 0), tinggi - 1)
+            hasil = klasifikasi_warna(*gambar.getpixel((px, py)))
+            if hasil == "biru":
+                biru += 1
+            elif hasil == "abu":
+                abu += 1
+    if biru >= 2:
+        return True
+    if abu >= 8:
+        return False
+    return None
+
+
+def tunggu_tombol_struktur(nama, timeout=60, interval=3, baca=None,
+                           warna=None, tidur=None, sekarang=None):
+    """Tunggu tombol bernama itu muncul DAN bisa dipencet.
+
+    Elemennya atau None. Struktur dibaca ulang tiap interval
+    detik sampai timeout. Worxspace yang masih splash/loading
+    lama sering bikin baca struktur gagal (mis. null root node):
+    itu BUKAN alasan berhenti, coba lagi terus sampai timeout
+    habis. Baru kalau sampai timeout struktur tetap tidak pernah
+    kebaca, lempar StrukturError terakhir biar laporannya jujur.
+
+    Tombol ketemu tapi enabled=False (abu-abu/disabled) = belum
+    dipencet, ditunggu sampai enabled. Enabled tapi warna
+    pixelnya masih abu (Flutter kadang enabled selalu true
+    walau abu) = ditunggu sampai biru. Warna tidak bisa
+    dipastikan = tidak menghalangi. Yang dikembalikan elemen
+    pertama yang cocok dan ada titiknya, sama urutan
+    kecocokannya dengan /pencet.
+    """
+    baca = baca or baca_struktur
+    warna = warna or warna_tombol_biru
+    tidur = tidur or time.sleep
+    sekarang = sekarang or time.monotonic
+    batas = sekarang() + timeout
     error_terakhir = None
     pernah_kebaca = False
     while True:
         try:
-            elemen = baca_struktur()
+            elemen = baca()
         except StrukturError as exc:
             # Layar masih loading: sabar, coba lagi.
             error_terakhir = exc
@@ -2355,14 +2540,20 @@ def tunggu_tombol_struktur(nama, timeout=60, interval=3):
         if elemen is not None:
             pernah_kebaca = True
             for e in cari_elemen_struktur(elemen, nama):
-                if e.get("tengah"):
-                    return e
-        sisa = batas - time.monotonic()
+                if not e.get("tengah"):
+                    continue
+                if e.get("enabled") is False:
+                    break  # masih abu/disabled, tunggu putaran berikut
+                x, y = e["tengah"]
+                if warna(x, y, e.get("bounds")) is False:
+                    break  # enabled tapi masih abu, tunggu biru
+                return e
+        sisa = batas - sekarang()
         if sisa <= 0:
             if not pernah_kebaca and error_terakhir is not None:
                 raise error_terakhir
             return None
-        time.sleep(min(interval, sisa))
+        tidur(min(interval, sisa))
 
 
 def _kirim_screenshot_rangkaian(tg, chat_id, caption):
@@ -2375,27 +2566,35 @@ def _kirim_screenshot_rangkaian(tg, chat_id, caption):
 
 
 def _do_rangkaian_isi(tg, chat_id, langkah=None):
-    """Jalankan LANGKAH_RANGKAIAN berurutan, lapor tiap langkah.
+    """Jalankan langkah.txt berurutan, lapor tiap langkah.
 
-    Buka Worxspace dulu (izin otomatis lewat open_worxspace),
-    tiap langkah ditunggu muncul di struktur maks 60 detik,
-    dicek tiap 3 detik. Baca struktur gagal saat splash/loading
-    dicoba lagi, tidak langsung berhenti. Tidak muncul sampai
-    timeout / struktur tidak pernah kebaca = berhenti jujur +
-    screenshot,
-    langkah sisanya tidak dijalankan.
+    Langkah dibaca dari langkah.txt di folder bot (belum ada =
+    bot buatkan contoh Masuk/Presence). Buka Worxspace dulu (izin
+    otomatis lewat open_worxspace), lalu tiap baris dijalankan:
+    nama tombol ditunggu muncul + bisa dipencet (enabled, tidak
+    abu) maks 60 detik dicek tiap 3 detik, "tunggu <detik>" diam
+    menunggu, "tunggu teks <tulisan>" nunggu tulisan muncul di
+    struktur/OCR maks 60 detik. Gagal di satu langkah = berhenti
+    jujur + screenshot, langkah sisanya tidak dijalankan.
     """
     if langkah is None:
-        langkah = LANGKAH_RANGKAIAN
+        try:
+            langkah = baca_langkah()
+        except OSError as exc:
+            tg.send_message(chat_id, "Baca langkah.txt gagal: %s. "
+                                     "Rangkaian berhenti." % exc)
+            show_control_menu(tg, chat_id)
+            return
     langkah = [str(n).strip() for n in (langkah or [])
-               if str(n).strip()]
+               if str(n).strip() and not str(n).strip().startswith("#")]
     if not langkah:
         tg.send_message(
             chat_id,
-            "LANGKAH_RANGKAIAN masih kosong bro. Edit dulu di "
-            "bot.py dekat TITIK TOMBOL: satu baris satu nama "
-            "tombol persis dari /struktur, contoh \"Masuk\", "
-            "lalu kirim bot.py caption /update.")
+            "langkah.txt masih kosong bro. Edit file langkah.txt "
+            "di folder bot pakai MT Manager: satu baris satu "
+            "perintah, contoh baris pertama Masuk, baris kedua "
+            "Presence. Bisa juga baris tunggu 10 atau "
+            "tunggu teks Presence.")
         show_control_menu(tg, chat_id)
         return
     tg.send_message(
@@ -2410,11 +2609,43 @@ def _do_rangkaian_isi(tg, chat_id, langkah=None):
                                  "Rangkaian berhenti." % exc)
         show_control_menu(tg, chat_id)
         return
-    for nomor, nama in enumerate(langkah, 1):
+    for nomor, baris in enumerate(langkah, 1):
+        jenis, nilai = parse_langkah(baris)
+        if jenis == "tunggu_detik":
+            tg.send_message(
+                chat_id,
+                "Langkah %d/%d: tunggu %g detik..."
+                % (nomor, len(langkah), nilai))
+            if nilai > 0:
+                time.sleep(nilai)
+            continue
+        if jenis == "tunggu_teks":
+            tg.send_message(
+                chat_id,
+                'Langkah %d/%d: nunggu tulisan "%s" muncul '
+                "(maks 60 detik)..." % (nomor, len(langkah), nilai))
+            if not tunggu_teks_layar(nilai, timeout=60, interval=3):
+                _kirim_screenshot_rangkaian(
+                    tg, chat_id,
+                    'Langkah %d: tulisan "%s" TIDAK muncul-muncul '
+                    "dalam 60 detik. Rangkaian berhenti di sini, "
+                    "langkah sisanya tidak jalan. Cek tulisannya "
+                    "di langkah.txt, samakan dengan yang di layar."
+                    % (nomor, nilai))
+                show_control_menu(tg, chat_id)
+                return
+            tg.send_message(
+                chat_id,
+                'Langkah %d/%d beres: tulisan "%s" sudah muncul.'
+                % (nomor, len(langkah), nilai))
+            continue
+        nama = nilai
         tg.send_message(
             chat_id,
-            'Langkah %d/%d: nunggu tombol "%s" muncul '
-            "(maks 60 detik, Worxspace loading lama ditunggu)..." % (nomor, len(langkah), nama))
+            'Langkah %d/%d: nunggu tombol "%s" muncul dan bisa '
+            "dipencet (maks 60 detik, Worxspace loading lama / "
+            "tombol masih abu ditunggu)..."
+            % (nomor, len(langkah), nama))
         try:
             ketemu = tunggu_tombol_struktur(nama, timeout=60,
                                             interval=3)
@@ -2430,11 +2661,11 @@ def _do_rangkaian_isi(tg, chat_id, langkah=None):
         if ketemu is None:
             _kirim_screenshot_rangkaian(
                 tg, chat_id,
-                'Langkah %d "%s" TIDAK muncul-muncul dalam 60 '
-                "detik. Rangkaian berhenti di sini, tidak ada "
-                "yang dipencet di langkah ini. Cek nama "
-                "tombolnya pakai /struktur, samakan dengan "
-                "LANGKAH_RANGKAIAN." % (nomor, nama))
+                'Langkah %d "%s" TIDAK muncul / belum bisa '
+                "dipencet (masih abu) dalam 60 detik. Rangkaian "
+                "berhenti di sini, tidak ada yang dipencet di "
+                "langkah ini. Cek nama tombolnya pakai /struktur, "
+                "samakan dengan langkah.txt." % (nomor, nama))
             show_control_menu(tg, chat_id)
             return
         x, y = ketemu["tengah"]
@@ -2459,7 +2690,7 @@ def _do_rangkaian_isi(tg, chat_id, langkah=None):
     time.sleep(get_screenshot_delay())
     _kirim_screenshot_rangkaian(
         tg, chat_id,
-        "Rangkaian selesai bro, %d langkah semua dipencet. "
+        "Rangkaian selesai bro, %d langkah semua jalan. "
         "Ini hasil akhirnya." % len(langkah))
     show_control_menu(tg, chat_id)
 
@@ -2652,8 +2883,12 @@ def format_jadwal(path=None):
         baris.append("%d. %s -> %s (%s)"
                      % (i, entri["jam"], entri["nama"],
                         entri["sumber"]))
-    baris.append("\nLangkah: %s"
-                 % " -> ".join(LANGKAH_RANGKAIAN))
+    try:
+        langkah = baca_langkah()
+    except OSError:
+        langkah = LANGKAH_RANGKAIAN
+    baris.append("\nLangkah (langkah.txt): %s"
+                 % (" -> ".join(langkah) if langkah else "(kosong)"))
     baris.append("Tambah: /tambahjadwal JJ:MM Nama Profil")
     baris.append("Hapus: /hapusjadwal <nomor di daftar ini>")
     baris.append("Matikan: /jadwalmati  Nyalakan: /jadwalnyala")
@@ -3412,7 +3647,7 @@ def handle_command(tg, chat_id, text, before_restart=None):
         do_tandai(tg, chat_id)
         return
     if cmd == "rangkaian":
-        # /rangkaian -> pencet LANGKAH_RANGKAIAN berurutan.
+        # /rangkaian -> jalanin langkah.txt berurutan.
         do_rangkaian(tg, chat_id)
         return
     if cmd == "jadwal":
