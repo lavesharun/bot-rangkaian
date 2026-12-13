@@ -227,26 +227,19 @@ LANGKAH_RANGKAIAN = [
 # =====================================================================
 # JADWAL OTOMATIS  <- INI YANG KAMU EDIT SENDIRI
 # =====================================================================
-# Tiap baris: ("jam", "nama profil"). Pas jamnya tiba (jam HP),
-# bot ganti ke profil itu, cek profil aktifnya benar, lalu jalanin
-# LANGKAH_RANGKAIAN di atas dan kirim screenshot bukti ke owner.
-# Contoh 3 baris di bawah ini CUMA CONTOH, ganti jam + namanya.
-# Nama profil tulis persis seperti di Siluman / perintah /profil.
-# Boleh lebih dari 3 baris: tambah baris, pola sama, koma di akhir.
-# Hapus baris = jadwal itu hilang. Simpan, kirim caption /update.
-# Jadwal bisa dimatikan sementara pakai /jadwalmati (daftarnya
-# tetap ada), dinyalakan lagi /jadwalnyala. Lihat daftar: /jadwal.
-# Input lewat Telegram juga bisa, tanpa edit file ini:
+# Pas jamnya tiba (jam HP), bot ganti ke profil itu, cek profil
+# aktifnya benar, lalu jalanin LANGKAH_RANGKAIAN di atas dan
+# kirim screenshot bukti ke owner.
+# Jadwal bawaan SENGAJA KOSONG, tidak ada contoh lagi biar tidak
+# bingung. Isi jadwal sendiri lewat Telegram, tanpa edit file:
 #   /tambahjadwal 04:16 Moto g45   (tambah jadwal)
 #   /hapusjadwal 2                 (hapus nomor dari /jadwal)
 #   tombol ➕ Tambah Jadwal         (bot tanya jam, lalu profil)
-# Jadwal tambahan tersimpan persisten di jadwal-user.json dan
-# jalan sama seperti jadwal bawaan di bawah ini.
-JADWAL = [
-    ("05:30", "Moto g45"),
-    ("06:00", "Redmi Note 7"),
-    ("06:30", "Irwan"),
-]
+# Jadwal itu tersimpan persisten di jadwal-user.json dan tetap
+# jalan walau bot restart / update.
+# Jadwal bisa dimatikan sementara pakai /jadwalmati (daftarnya
+# tetap ada), dinyalakan lagi /jadwalnyala. Lihat daftar: /jadwal.
+JADWAL = []
 # =====================================================================
 #
 # ---------------------------------------------------------------------
@@ -1882,14 +1875,14 @@ BANTUAN = (
     "➕ Tambah Jadwal (bot tanya jam JJ:MM, lalu tombol "
     "pilihan profil), atau langsung /tambahjadwal 04:16 "
     "Moto g45. Jam 00-23, menit 00-59, nama profil harus "
-    "ada di /profil. Jadwal tambahan tersimpan persisten "
-    "di jadwal-user.json, jalan sama seperti bawaan.\n"
+    "ada di /profil. Jadwal tersimpan persisten "
+    "di jadwal-user.json, tetap jalan walau bot restart.\n"
     "Hapus jadwal: /hapusjadwal <nomor>, nomornya lihat "
     "di /jadwal.\n"
     "/jadwalmati matikan jadwal sementara, /jadwalnyala "
     "nyalakan lagi. Statusnya tersimpan walau bot restart.\n"
-    "Jadwal bawaan contoh juga masih bisa diedit di bot.py "
-    "cari JADWAL, tiap baris (\"05:30\", \"Moto g45\").\n"
+    "Tidak ada jadwal contoh bawaan, daftar mulai kosong, "
+    "isi sendiri lewat /tambahjadwal atau tombol ➕.\n"
     "Edit langkah: cari LANGKAH_RANGKAIAN, satu baris satu "
     "nama tombol persis dari /struktur.\n"
     "👤 /ganti pilih profil manual, /profil lihat daftar. "
