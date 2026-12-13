@@ -201,7 +201,9 @@ CEKPOIN_Y = 1918
 # Perintah /rangkaian (atau tombol [Rangkaian] di Kontrol
 # Aplikasi) menjalankan daftar ini berurutan: bot buka Worxspace,
 # tunggu tombol langkah pertama muncul di struktur layar (maks
-# 30 detik, dicek tiap 2 detik), pencet titik tengahnya, lanjut
+# 60 detik, dicek tiap 3 detik; Worxspace loading lama / splash
+# bikin struktur gagal dibaca, itu dicoba lagi, tidak langsung
+# berhenti), pencet titik tengahnya, lanjut
 # langkah berikutnya, sampai habis lalu kirim screenshot.
 # Tombol tidak muncul-muncul = rangkaian berhenti di situ,
 # bot lapor jujur + kirim screenshot, langkah sisanya tidak jalan.
@@ -2327,21 +2329,38 @@ def do_tandai_pilih(tg, chat_id, nomor):
 # sendiri. Di sini cuma mesinnya: tunggu tombol muncul di struktur,
 # pencet, lanjut. Nama tidak ketemu = berhenti, tidak nebak titik.
 
-def tunggu_tombol_struktur(nama, timeout=30, interval=2):
+def tunggu_tombol_struktur(nama, timeout=60, interval=3):
     """Tunggu tombol bernama itu muncul. Elemennya atau None.
 
     Struktur dibaca ulang tiap interval detik sampai timeout.
+    Worxspace yang masih splash/loading lama sering bikin baca
+    struktur gagal (mis. null root node): itu BUKAN alasan
+    berhenti, coba lagi terus sampai timeout habis. Baru kalau
+    sampai timeout struktur tetap tidak pernah kebaca, lempar
+    StrukturError terakhir biar laporannya jujur. Kalau struktur
+    kebaca tapi tombolnya tidak muncul-muncul, kembalikan None.
     Yang dikembalikan elemen pertama yang cocok dan ada titiknya,
     sama urutan kecocokannya dengan /pencet.
     """
     batas = time.monotonic() + timeout
+    error_terakhir = None
+    pernah_kebaca = False
     while True:
-        elemen = baca_struktur()
-        for e in cari_elemen_struktur(elemen, nama):
-            if e.get("tengah"):
-                return e
+        try:
+            elemen = baca_struktur()
+        except StrukturError as exc:
+            # Layar masih loading: sabar, coba lagi.
+            error_terakhir = exc
+            elemen = None
+        if elemen is not None:
+            pernah_kebaca = True
+            for e in cari_elemen_struktur(elemen, nama):
+                if e.get("tengah"):
+                    return e
         sisa = batas - time.monotonic()
         if sisa <= 0:
+            if not pernah_kebaca and error_terakhir is not None:
+                raise error_terakhir
             return None
         time.sleep(min(interval, sisa))
 
@@ -2359,8 +2378,11 @@ def _do_rangkaian_isi(tg, chat_id, langkah=None):
     """Jalankan LANGKAH_RANGKAIAN berurutan, lapor tiap langkah.
 
     Buka Worxspace dulu (izin otomatis lewat open_worxspace),
-    tiap langkah ditunggu muncul di struktur maks 30 detik.
-    Tidak muncul / struktur gagal = berhenti jujur + screenshot,
+    tiap langkah ditunggu muncul di struktur maks 60 detik,
+    dicek tiap 3 detik. Baca struktur gagal saat splash/loading
+    dicoba lagi, tidak langsung berhenti. Tidak muncul sampai
+    timeout / struktur tidak pernah kebaca = berhenti jujur +
+    screenshot,
     langkah sisanya tidak dijalankan.
     """
     if langkah is None:
@@ -2392,14 +2414,15 @@ def _do_rangkaian_isi(tg, chat_id, langkah=None):
         tg.send_message(
             chat_id,
             'Langkah %d/%d: nunggu tombol "%s" muncul '
-            "(maks 30 detik)..." % (nomor, len(langkah), nama))
+            "(maks 60 detik, Worxspace loading lama ditunggu)..." % (nomor, len(langkah), nama))
         try:
-            ketemu = tunggu_tombol_struktur(nama, timeout=30,
-                                            interval=2)
+            ketemu = tunggu_tombol_struktur(nama, timeout=60,
+                                            interval=3)
         except StrukturError as exc:
             _kirim_screenshot_rangkaian(
                 tg, chat_id,
-                'Langkah %d "%s": baca struktur gagal (%s). '
+                'Langkah %d "%s": baca struktur tetap gagal '
+                "sesudah dicoba berulang 60 detik (%s). "
                 "Rangkaian berhenti di sini, langkah sisanya "
                 "tidak jalan." % (nomor, nama, exc))
             show_control_menu(tg, chat_id)
@@ -2407,7 +2430,7 @@ def _do_rangkaian_isi(tg, chat_id, langkah=None):
         if ketemu is None:
             _kirim_screenshot_rangkaian(
                 tg, chat_id,
-                'Langkah %d "%s" TIDAK muncul-muncul dalam 30 '
+                'Langkah %d "%s" TIDAK muncul-muncul dalam 60 '
                 "detik. Rangkaian berhenti di sini, tidak ada "
                 "yang dipencet di langkah ini. Cek nama "
                 "tombolnya pakai /struktur, samakan dengan "
