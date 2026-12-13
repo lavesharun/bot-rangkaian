@@ -1236,6 +1236,38 @@ def baca_tulisan_layar():
         run_su("rm -f " + shell_quote(OCR_SHOT_PATH))
 
 
+def baca_tulisan_area(x, y, lebar_area=900, tinggi_area=360):
+    """OCR tulisan di sekitar titik (x, y) saja. Kembalikan teks.
+
+    Buat "tunggu teks <x> <y> <kata>": screenshot dipotong di
+    sekitar titik itu (dilebarkan 2x biar huruf kecil kebaca),
+    lalu dibaca tesseract. File sementaranya selalu dihapus.
+    Pillow belum ada = baca seluruh layar (tetap jalan).
+    """
+    try:
+        from PIL import Image
+    except ImportError:
+        return baca_tulisan_layar()
+    gambar = Image.open(io.BytesIO(screenshot_bytes())).convert("RGB")
+    lebar, tinggi = gambar.size
+    x1 = min(max(int(x - lebar_area // 2), 0), lebar - 1)
+    y1 = min(max(int(y - tinggi_area // 2), 0), tinggi - 1)
+    x2 = min(max(int(x + lebar_area // 2), x1 + 1), lebar)
+    y2 = min(max(int(y + tinggi_area // 2), y1 + 1), tinggi)
+    potongan = gambar.crop((x1, y1, x2, y2))
+    potongan = potongan.resize(
+        (potongan.width * 2, potongan.height * 2))
+    path = os.path.join(BASE_DIR, ".ocr-area.png")
+    try:
+        potongan.save(path, format="PNG")
+        return ocr_teks_dari_gambar(path)
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
 def _normal_tulisan(teks):
     """Kecilkan huruf, buang tanda baca, rapikan spasi.
 
@@ -1391,8 +1423,9 @@ def parse_struktur_xml(teks_xml):
     """XML uiautomator -> daftar elemen yang ada tulisannya.
 
     Tiap elemen: tulisan (text atau content-desc), bounds mentah,
-    tengah (titik pencet), bisa_dipencet, enabled, kelas. Elemen
-    tanpa tulisan dilewati, karena tidak bisa dicari pakai nama.
+    tengah (titik pencet), bisa_dipencet, enabled, kelas, fokus,
+    password. Elemen tanpa tulisan dilewati, KECUALI kolom teks
+    (EditText): kolom kosong tetap dicatat buat perintah ketik.
     enabled=False artinya tombolnya abu-abu/disabled, belum boleh
     dipencet. Atribut enabled tidak ada = dianggap True (aktif),
     itu bawaan Android.
@@ -1406,7 +1439,8 @@ def parse_struktur_xml(teks_xml):
         teks = (node.get("text") or "").strip()
         desc = (node.get("content-desc") or "").strip()
         tulisan = teks or desc
-        if not tulisan:
+        kelas = (node.get("class") or "").split(".")[-1]
+        if not tulisan and kelas != "EditText":
             continue
         bounds = node.get("bounds") or ""
         elemen.append({
@@ -1417,7 +1451,9 @@ def parse_struktur_xml(teks_xml):
             "tengah": titik_tengah_bounds(bounds),
             "bisa_dipencet": node.get("clickable") == "true",
             "enabled": node.get("enabled") != "false",
-            "kelas": (node.get("class") or "").split(".")[-1],
+            "kelas": kelas,
+            "fokus": node.get("focused") == "true",
+            "password": node.get("password") == "true",
         })
     return elemen
 
@@ -1454,27 +1490,71 @@ def baca_struktur():
 def cari_elemen_struktur(elemen, kata):
     """Elemen yang cocok dengan kata, paling cocok duluan.
 
-    Urutannya: tulisan persis sama dulu, baru yang mengandung kata
-    itu; di dalam kelompok yang sama, yang bisa dipencet duluan.
-    Huruf besar/kecil dan tanda baca diabaikan (pakai
-    _normal_tulisan yang sama dengan pencarian OCR).
+    Lentur kayak pencarian OCR: huruf besar/kecil dan tanda baca
+    diabaikan, satu kata boleh diambil dari kalimat panjang
+    ("tunggu teks okee" ketemu di kalimat "... okee ..."), kata
+    nempel/kepisah tetap ketemu, salah 1 huruf juga (kata 4 huruf
+    ke atas). Urutan: persis, mengandung, nempel/kepisah, salah
+    1 huruf; di kelompok sama yang bisa dipencet duluan.
     """
     kata_norm = _normal_tulisan(kata)
     if not kata_norm:
         return []
+    kata_rapat = kata_norm.replace(" ", "")
     cocok = []
     for urutan, e in enumerate(elemen or []):
         tulisan_norm = _normal_tulisan(e.get("tulisan"))
+        if not tulisan_norm:
+            continue
         if tulisan_norm == kata_norm:
             skor = 0
         elif kata_norm in tulisan_norm:
             skor = 1
+        elif kata_rapat in tulisan_norm.replace(" ", ""):
+            skor = 2
+        elif len(kata_rapat) >= 4 and " " not in kata_norm and any(
+                _jarak_edit(kata_rapat, token) <= 1
+                for token in tulisan_norm.split()):
+            skor = 3
         else:
             continue
         cocok.append((skor, 0 if e.get("bisa_dipencet") else 1,
                       urutan, e))
     cocok.sort(key=lambda item: item[:3])
     return [e for _skor, _klik, _urutan, e in cocok]
+
+
+def kotak_bounds(bounds):
+    """'[x1,y1][x2,y2]' -> (x1, y1, x2, y2) atau None."""
+    angka = re.findall(r"-?\d+", bounds or "")
+    if len(angka) != 4:
+        return None
+    return tuple(int(a) for a in angka)
+
+
+def elemen_dekat_titik(elemen, x, y, maks_jarak=250):
+    """Elemen yang kotaknya di titik itu / dekat titik itu.
+
+    Buat "tunggu teks <x> <y> <kata>": tulisan kalimat panjang
+    kotaknya besar, titik user ada di dalam kotak itu = jarak 0.
+    Di luar kotak, jaraknya ke tepi kotak terdekat.
+    """
+    hasil = []
+    for e in elemen or []:
+        kotak = kotak_bounds(e.get("bounds"))
+        if kotak:
+            x1, y1, x2, y2 = kotak
+            dx = max(x1 - x, 0, x - x2)
+            dy = max(y1 - y, 0, y - y2)
+            jarak = (dx * dx + dy * dy) ** 0.5
+        elif e.get("tengah"):
+            cx, cy = e["tengah"]
+            jarak = ((cx - x) ** 2 + (cy - y) ** 2) ** 0.5
+        else:
+            continue
+        if jarak <= maks_jarak:
+            hasil.append(e)
+    return hasil
 
 
 def _baris_elemen(e):
@@ -1503,9 +1583,10 @@ def format_hasil_struktur(elemen, kata=None):
                 "Yang ada di layar kira-kira:\n%s\n\n"
                 "Coba /struktur tanpa kata buat lihat semua."
                 % (kata, cuplikan))
-    isi = "\n".join(_baris_elemen(e) for e in elemen)
+    bertulisan = [e for e in elemen if e.get("tulisan")]
+    isi = "\n".join(_baris_elemen(e) for e in bertulisan)
     return potong_teks_ocr(
-        "Tombol/tulisan di layar (%d):\n%s" % (len(elemen), isi))
+        "Tombol/tulisan di layar (%d):\n%s" % (len(bertulisan), isi))
 
 
 def pencet_nama(nama, elemen=None):
@@ -1976,7 +2057,11 @@ BANTUAN = (
     "MT Manager, satu baris satu perintah. Baris nama tombol "
     "persis dari /struktur = pencet tombol itu. Baris "
     "tunggu 10 = diam 10 detik. Baris tunggu teks Presence = "
-    "nunggu tulisan itu muncul (struktur/OCR, maks 60 detik). "
+    "nunggu tulisan itu muncul (struktur/OCR, maks 60 detik; "
+    "kalimat panjang ambil 1 kata khasnya saja). Baris "
+    "tunggu teks 540 1845 Presence = nunggu kata di sekitar "
+    "titik itu. Baris tap 540 1845 = klik titik itu. Baris "
+    "ketik Halo = nulis di kolom teks. "
     "File langkah tidak ketimpa update bot; belum ada = bot "
     "buatkan contoh Masuk/Presence. langkah.txt lama disalin "
     "jadi langkah-masuk.txt. Jadwal lama tanpa rangkaian "
@@ -2435,7 +2520,12 @@ def langkah_contoh(nama_rangkaian):
         "# Nama tombol = bot pencet tombol itu (tunggu sampai aktif).\n"
         "# tunggu <detik> = bot diam menunggu, contoh: tunggu 10\n"
         "# tunggu teks <tulisan> = nunggu tulisan muncul di layar,\n"
-        "# contoh: tunggu teks Presence\n"
+        "# contoh: tunggu teks Presence. Kalimatnya panjang? Ambil\n"
+        "# 1 kata khasnya saja, contoh: tunggu teks okee\n"
+        "# tunggu teks <x> <y> <kata> = nunggu kata di sekitar titik,\n"
+        "# contoh: tunggu teks 540 1845 Presence\n"
+        "# tap <x> <y> = klik titik itu, contoh: tap 540 1845\n"
+        "# ketik <teks> = nulis di kolom teks, contoh: ketik Halo\n"
         "# Baris diawali # dan baris kosong diabaikan.\n"
         "Masuk\n"
         "Presence\n" % nama_rangkaian)
@@ -2563,9 +2653,22 @@ def parse_langkah(baris):
 
     - "tunggu 10" / "tunggu 10 detik" -> ("tunggu_detik", 10.0)
     - "tunggu teks Presence"          -> ("tunggu_teks", "Presence")
+    - "tunggu teks 540 1845 Presence" -> ("tunggu_teks_titik",
+                                          (540, 1845, "Presence"))
+    - "tap 540 1845"                  -> ("tap", (540, 1845))
+    - "ketik Halo semua"              -> ("ketik", "Halo semua")
     - selain itu nama tombol         -> ("tombol", "Masuk")
+    Format tap/ketik salah -> ("salah", baris), rangkaian berhenti
+    jujur, tidak nebak.
     """
     teks = str(baris or "").strip()
+    cocok = re.fullmatch(
+        r"tunggu\s+teks\s+([0-9]+)[ ,]+([0-9]+)\s+(.+)",
+        teks, re.IGNORECASE)
+    if cocok:
+        return ("tunggu_teks_titik",
+                (int(cocok.group(1)), int(cocok.group(2)),
+                 cocok.group(3).strip()))
     cocok = re.fullmatch(
         r"tunggu\s+teks\s+(.+)", teks, re.IGNORECASE)
     if cocok:
@@ -2575,11 +2678,95 @@ def parse_langkah(baris):
         teks, re.IGNORECASE)
     if cocok:
         return "tunggu_detik", float(cocok.group(1).replace(",", "."))
+    cocok = re.fullmatch(
+        r"tap\s+([0-9]+)[ ,]+([0-9]+)", teks, re.IGNORECASE)
+    if cocok:
+        x, y = int(cocok.group(1)), int(cocok.group(2))
+        if 0 <= x <= 10000 and 0 <= y <= 10000:
+            return "tap", (x, y)
+        return "salah", teks
+    if re.match(r"tap(\s|$)", teks, re.IGNORECASE):
+        return "salah", teks
+    cocok = re.fullmatch(r"ketik\s+(.+)", teks, re.IGNORECASE)
+    if cocok:
+        return "ketik", cocok.group(1).strip()
+    if re.fullmatch(r"ketik", teks, re.IGNORECASE):
+        return "salah", teks
     return "tombol", teks
 
 
+def cari_kolom_teks(elemen):
+    """Kolom teks yang siap diketik, atau None.
+
+    Kolom = kelas EditText, enabled, ada titiknya. Yang lagi
+    fokus (keyboard kebuka di situ) didahulukan. Tidak ada yang
+    fokus dan kolomnya cuma satu = itu. Kolom banyak dan tidak
+    ada yang fokus = None, bot tidak nebak kolom mana.
+    """
+    kolom = [e for e in (elemen or [])
+             if e.get("kelas") == "EditText"
+             and e.get("enabled") is not False
+             and e.get("tengah")]
+    if not kolom:
+        return None
+    fokus = [e for e in kolom if e.get("fokus")]
+    if fokus:
+        return fokus[0]
+    if len(kolom) == 1:
+        return kolom[0]
+    return None
+
+
+def ketik_teks(teks, elemen=None, tap=None, run=None, tidur=None):
+    """Ketik teks di kolom teks layar. Kembalikan elemen kolomnya.
+
+    Kolom dicari dari struktur, dipencet dulu, baru diketik kata
+    per kata pakai input text (spasi = keyevent 62). Tiap kata
+    di-shell_quote, jadi tanda baca/karakter khusus tidak jadi
+    perintah shell. Kolom tidak ketemu/ambigu = lempar
+    RuntimeError, tidak ketik apa-apa.
+    """
+    tap = tap or tap_screen
+    run = run or run_su
+    tidur = tidur or time.sleep
+    if elemen is None:
+        elemen = baca_struktur()
+    kolom = cari_kolom_teks(elemen)
+    if kolom is None:
+        ada = [e for e in elemen if e.get("kelas") == "EditText"]
+        if ada:
+            raise RuntimeError(
+                "kolom teksnya ada %d dan tidak ada yang lagi "
+                "fokus, bot tidak nebak kolom mana. Pencet "
+                "kolomnya dulu (langkah nama tombol/tap), baru "
+                "baris ketik." % len(ada))
+        raise RuntimeError(
+            "kolom teks tidak ketemu di struktur layar, "
+            "tidak ada yang diketik.")
+    x, y = kolom["tengah"]
+    tap(x, y)
+    tidur(0.5)
+    kata_list = str(teks).split(" ")
+    for i, kata in enumerate(kata_list):
+        if i:
+            rc, _out, err = run("input keyevent 62")
+            if rc != 0:
+                raise RuntimeError(
+                    "ketik spasi gagal (rc=%d) %s"
+                    % (rc, err.strip()[:200]))
+        if not kata:
+            continue
+        aman = kata.replace("%", "%%")
+        rc, _out, err = run("input text " + shell_quote(aman))
+        if rc != 0:
+            raise RuntimeError(
+                "ketik gagal (rc=%d) %s" % (rc, err.strip()[:200]))
+    return kolom
+
+
 def tunggu_teks_layar(kata, timeout=60, interval=3, baca=None,
-                      baca_ocr=None, tidur=None, sekarang=None):
+                      baca_ocr=None, tidur=None, sekarang=None,
+                      titik=None, baca_ocr_area=None):
     """Tunggu tulisan muncul di layar. True kalau muncul.
 
     Dicek dari struktur dulu (cepat + pasti), kalau belum ketemu
@@ -2590,17 +2777,24 @@ def tunggu_teks_layar(kata, timeout=60, interval=3, baca=None,
     """
     baca = baca or baca_struktur
     baca_ocr = baca_ocr or baca_tulisan_layar
+    baca_ocr_area = baca_ocr_area or baca_tulisan_area
     tidur = tidur or time.sleep
     sekarang = sekarang or time.monotonic
     batas = sekarang() + timeout
     while True:
         try:
-            if cari_elemen_struktur(baca(), kata):
+            elemen = baca()
+            if titik:
+                elemen = elemen_dekat_titik(
+                    elemen, titik[0], titik[1])
+            if cari_elemen_struktur(elemen, kata):
                 return True
         except Exception:
             pass  # struktur belum kebaca, lanjut cek OCR / ulangi
         try:
-            if cari_baris_tulisan(baca_ocr(), kata):
+            teks_ocr = (baca_ocr_area(titik[0], titik[1])
+                        if titik else baca_ocr())
+            if cari_baris_tulisan(teks_ocr, kata):
                 return True
         except Exception:
             pass  # OCR gagal (mis. tesseract belum ada), ulangi saja
@@ -2745,7 +2939,11 @@ def _do_rangkaian_isi(tg, chat_id, langkah=None,
     nama tombol ditunggu muncul + bisa dipencet (enabled, tidak
     abu) maks 60 detik dicek tiap 3 detik, "tunggu <detik>" diam
     menunggu, "tunggu teks <tulisan>" nunggu tulisan muncul di
-    struktur/OCR maks 60 detik. Gagal di satu langkah = berhenti
+    struktur/OCR maks 60 detik (satu kata dari kalimat panjang
+    cukup, pencarian lentur), "tunggu teks <x> <y> <kata>"
+    nunggu kata di sekitar titik, "tap <x> <y>" klik titik,
+    "ketik <teks>" nulis di kolom teks. Gagal di satu langkah
+    = berhenti
     jujur + screenshot, langkah sisanya tidak dijalankan.
     """
     nama_rangkaian = (normalisasi_rangkaian(nama_rangkaian)
@@ -2793,6 +2991,84 @@ def _do_rangkaian_isi(tg, chat_id, langkah=None,
                 % (nomor, len(langkah), nilai))
             if nilai > 0:
                 time.sleep(nilai)
+            continue
+        if jenis == "salah":
+            _kirim_screenshot_rangkaian(
+                tg, chat_id,
+                'Langkah %d "%s" formatnya salah bro. Contoh '
+                "benar: tap 540 1845, ketik Halo semua, "
+                "tunggu teks Presence, tunggu teks 540 1845 "
+                "Presence. Rangkaian berhenti, langkah sisanya "
+                "tidak jalan." % (nomor, nilai))
+            show_control_menu(tg, chat_id)
+            return
+        if jenis == "tap":
+            x, y = nilai
+            tg.send_message(
+                chat_id,
+                "Langkah %d/%d: klik titik (%d, %d)..."
+                % (nomor, len(langkah), x, y))
+            try:
+                tap_screen(x, y)
+            except Exception as exc:
+                _kirim_screenshot_rangkaian(
+                    tg, chat_id,
+                    "Langkah %d tap (%d, %d) gagal: %s. "
+                    "Rangkaian berhenti." % (nomor, x, y, exc))
+                show_control_menu(tg, chat_id)
+                return
+            tg.send_message(
+                chat_id,
+                "Langkah %d/%d beres: titik (%d, %d) diklik."
+                % (nomor, len(langkah), x, y))
+            if nomor < len(langkah):
+                time.sleep(2)
+            continue
+        if jenis == "ketik":
+            tg.send_message(
+                chat_id,
+                'Langkah %d/%d: nulis "%s" di kolom teks...'
+                % (nomor, len(langkah), nilai))
+            try:
+                kolom = ketik_teks(nilai)
+            except Exception as exc:
+                _kirim_screenshot_rangkaian(
+                    tg, chat_id,
+                    "Langkah %d ketik gagal: %s Rangkaian "
+                    "berhenti di sini, langkah sisanya tidak "
+                    "jalan." % (nomor, exc))
+                show_control_menu(tg, chat_id)
+                return
+            x, y = kolom["tengah"]
+            tg.send_message(
+                chat_id,
+                'Langkah %d/%d beres: "%s" diketik di kolom '
+                "(%d, %d)." % (nomor, len(langkah), nilai, x, y))
+            if nomor < len(langkah):
+                time.sleep(2)
+            continue
+        if jenis == "tunggu_teks_titik":
+            x, y, kata = nilai
+            tg.send_message(
+                chat_id,
+                'Langkah %d/%d: nunggu tulisan "%s" di sekitar '
+                "titik (%d, %d) (maks 60 detik)..."
+                % (nomor, len(langkah), kata, x, y))
+            if not tunggu_teks_layar(kata, timeout=60, interval=3,
+                                     titik=(x, y)):
+                _kirim_screenshot_rangkaian(
+                    tg, chat_id,
+                    'Langkah %d: tulisan "%s" di sekitar titik '
+                    "(%d, %d) TIDAK muncul-muncul dalam 60 detik. "
+                    "Rangkaian berhenti di sini, langkah sisanya "
+                    "tidak jalan." % (nomor, kata, x, y))
+                show_control_menu(tg, chat_id)
+                return
+            tg.send_message(
+                chat_id,
+                'Langkah %d/%d beres: tulisan "%s" sudah muncul '
+                "di sekitar titik (%d, %d)."
+                % (nomor, len(langkah), kata, x, y))
             continue
         if jenis == "tunggu_teks":
             tg.send_message(
