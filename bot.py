@@ -47,7 +47,9 @@
 #        penjaga jam cek tiap 20 detik. Jadwal juga bisa
 #        ditambah/dihapus lewat Telegram: /tambahjadwal,
 #        /hapusjadwal, tombol ➕ Tambah Jadwal. Jadwal tambahan
-#        tersimpan di jadwal-user.json. Cari kata JADWAL.
+#        tersimpan di jadwal-user.json. Jadwal sekali yang
+#        sudah lewat/sudah jalan dipindah ke log-jadwal.txt
+#        dan hilang dari daftar /jadwal. Cari kata JADWAL.
 #  15. update online          <- tombol 🔄 Update Online, download
 #        bot.py dari update_url config.json. Cari updateonline.
 # Komentar diawali tanda #. Baris komentar tidak dijalankan Python,
@@ -91,6 +93,11 @@ JADWAL_PATH = os.path.join(BASE_DIR, "jadwal.json")
 # (/tambahjadwal atau tombol ➕ Tambah Jadwal). Persisten di file
 # ini, digabung dengan JADWAL bawaan di bot.py pas dicek.
 JADWAL_USER_PATH = os.path.join(BASE_DIR, "jadwal-user.json")
+# Log jadwal sekali (bertanggal) yang sudah lewat/sudah jalan.
+# Jadwal begitu dipindah ke file ini (tanggal jam profil hasil)
+# dan dihapus dari daftar aktif /jadwal, biar daftarnya bersih.
+# Jadwal harian (tanpa tanggal) tidak masuk log ini, tetap ada.
+LOG_JADWAL_PATH = os.path.join(BASE_DIR, "log-jadwal.txt")
 # Langkah rangkaian yang diedit user sendiri, satu baris satu
 # perintah. File terpisah dari bot.py, jadi update bot (caption
 # /update maupun Update Online) TIDAK menimpa langkah user.
@@ -258,6 +265,10 @@ LANGKAH_RANGKAIAN = [
 #     lalu jam, lalu profil)
 # Jadwal itu tersimpan persisten di jadwal-user.json dan tetap
 # jalan walau bot restart / update.
+# Jadwal sekali (bertanggal) yang sudah lewat atau sudah jalan
+# dipindah ke file log-jadwal.txt di folder bot (tanggal jam
+# profil hasil) dan dihapus dari daftar aktif, jadi /jadwal
+# isinya cuma jadwal yang belum lewat. Jadwal harian tetap ada.
 # Jadwal bisa dimatikan sementara pakai /jadwalmati (daftarnya
 # tetap ada), dinyalakan lagi /jadwalnyala. Lihat daftar: /jadwal.
 JADWAL = []
@@ -310,6 +321,10 @@ last_tandai = {}
 # {"tahap": "profil", "jam": "04:16", "tanggal": ...}.
 # tanggal None = tiap hari.
 pending_tambah_jadwal = {}
+# Kunci pindah jadwal lewat ke log-jadwal.txt: thread penjaga
+# jam dan perintah /jadwal bisa membersihkan di saat yang sama,
+# kunci ini biar satu jadwal tidak tercatat dobel di log.
+jadwal_log_lock = threading.RLock()
 
 
 # ---------------------------------------------------------------- config
@@ -1889,7 +1904,9 @@ MENU = ("Bot rangkaian Siluman\n\n"
         "Tambah jadwal tiap hari: /tambahjadwal 04:16 "
         "Moto g45. Sekali: /tambahjadwal 2026-12-15 04:16 "
         "Moto g45. Hapus: "
-        "/hapusjadwal <nomor dari /jadwal>. Langkah diedit di "
+        "/hapusjadwal <nomor dari /jadwal>. Jadwal sekali yang "
+        "sudah lewat/sudah jalan pindah ke log-jadwal.txt, "
+        "daftar /jadwal cuma yang belum lewat. Langkah diedit di "
         "file langkah.txt di folder bot, tidak ketimpa update. "
         "Bot ini owner-only.")
 
@@ -1917,6 +1934,10 @@ BANTUAN = (
     "di jadwal-user.json, tetap jalan walau bot restart.\n"
     "Hapus jadwal: /hapusjadwal <nomor>, nomornya lihat "
     "di /jadwal.\n"
+    "Jadwal sekali (bertanggal) yang sudah lewat atau sudah "
+    "jalan otomatis dipindah ke file log-jadwal.txt di folder "
+    "bot (isinya tanggal jam profil hasil) dan hilang dari "
+    "daftar /jadwal. Jadwal harian tetap ada di daftar.\n"
     "/jadwalmati matikan jadwal sementara, /jadwalnyala "
     "nyalakan lagi. Statusnya tersimpan walau bot restart.\n"
     "Tidak ada jadwal contoh bawaan, daftar mulai kosong, "
@@ -2940,9 +2961,122 @@ def jadwal_valid(jadwal=None, path=None):
             for e in semua_jadwal(path)]
 
 
-def format_jadwal(path=None):
+def _tulis_log_jadwal(tanggal, jam, nama, hasil, log_path=None):
+    """Tambah satu baris ke log-jadwal.txt: tanggal jam profil hasil."""
+    path = log_path or LOG_JADWAL_PATH
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write("%s %s -> %s : %s\n" % (tanggal, jam, nama, hasil))
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
+def _hapus_entri_jadwal(tanggal, jam, nama, path=None):
+    """Hapus semua entri persis (tanggal, jam, nama) dari aktif.
+
+    Jadwal tambahan dihapus dari jadwal-user.json, jadwal
+    bawaan disembunyikan persisten di file yang sama. Jadwal
+    harian (tanggal None) tidak pernah dihapus di sini.
+    Kembalikan jumlah entri yang dihapus.
+    """
+    if tanggal is None:
+        return 0
+    kunci = (tanggal, jam, nama)
+    data = load_jadwal_user(path)
+    sebelum = len(data["jadwal"])
+    data["jadwal"] = [b for b in data["jadwal"] if b != kunci]
+    dihapus = sebelum - len(data["jadwal"])
+    bawaan = sum(1 for baris in JADWAL
+                 if _baris_jadwal_valid(baris) == kunci)
+    sudah_sembunyi = sum(1 for b in data["sembunyi_bawaan"]
+                         if b == kunci)
+    bawaan_aktif = max(0, bawaan - sudah_sembunyi)
+    for _ in range(bawaan_aktif):
+        data["sembunyi_bawaan"].append(kunci)
+    dihapus += bawaan_aktif
+    if dihapus:
+        save_jadwal_user(data, path)
+    return dihapus
+
+
+def pindah_jadwal_ke_log(tanggal, jam, nama, hasil, path=None,
+                         log_path=None):
+    """Pindah satu jadwal bertanggal ke log-jadwal.txt.
+
+    Tulis log dulu, baru hapus dari daftar aktif. Jadwalnya
+    sudah tidak ada di daftar aktif = tidak ditulis lagi,
+    biar log tidak dobel. Gagal tulis log = jadwal tetap di
+    daftar aktif, tidak hilang diam-diam. True kalau pindah.
+    """
+    if tanggal is None:
+        return False
+    with jadwal_log_lock:
+        ada = any((e["tanggal"], e["jam"], e["nama"])
+                  == (tanggal, jam, nama)
+                  for e in semua_jadwal(path))
+        if not ada:
+            return False
+        try:
+            _tulis_log_jadwal(tanggal, jam, nama, hasil, log_path)
+        except OSError as exc:
+            print("Tulis log-jadwal.txt gagal: %s" % exc,
+                  flush=True)
+            return False
+        _hapus_entri_jadwal(tanggal, jam, nama, path)
+        return True
+
+
+def bersihkan_jadwal_lewat(sekarang=None, path=None, log_path=None,
+                           state_path=None):
+    """Pindah jadwal bertanggal yang sudah lewat ke log.
+
+    Lewat = tanggalnya sebelum hari ini, atau hari ini tapi
+    jamnya sudah lewat menit ini. Hasilnya di log: "sudah
+    jalan" kalau kunci anti dobelnya tercatat di jadwal.json,
+    selain itu "lewat, tidak jalan" (ditambah catatan jadwal
+    mati kalau memang lagi mati). Jadwal harian dan jadwal
+    bertanggal yang belum lewat tidak disentuh.
+    Kembalikan daftar (tanggal, jam, nama, hasil) yang pindah.
+    """
+    sekarang = sekarang or datetime.datetime.now()
+    hari_ini = sekarang.strftime("%Y-%m-%d")
+    jam_ini = sekarang.strftime("%H:%M")
+    state = load_jadwal_state(state_path)
+    pindah = []
+    with jadwal_log_lock:
+        sudah = set()
+        for entri in semua_jadwal(path):
+            tanggal, jam, nama = (entri["tanggal"], entri["jam"],
+                                  entri["nama"])
+            if tanggal is None:
+                continue  # harian: tetap ada
+            if tanggal > hari_ini:
+                continue
+            if tanggal == hari_ini and jam >= jam_ini:
+                continue  # belum lewat / lagi jamnya
+            if (tanggal, jam, nama) in sudah:
+                continue  # dobel bawaan+tambahan: satu log saja
+            sudah.add((tanggal, jam, nama))
+            kunci = "%s %s|%s|sekali" % (tanggal, jam, nama)
+            if kunci in state["terakhir"]:
+                hasil = "sudah jalan"
+            elif not state["aktif"]:
+                hasil = "lewat, tidak jalan (jadwal mati)"
+            else:
+                hasil = "lewat, tidak jalan"
+            if pindah_jadwal_ke_log(tanggal, jam, nama, hasil,
+                                    path=path, log_path=log_path):
+                pindah.append((tanggal, jam, nama, hasil))
+    return pindah
+
+
+def format_jadwal(path=None, sekarang=None, log_path=None,
+                  state_path=None):
+    # Jadwal sekali yang sudah lewat dipindah ke log-jadwal.txt
+    # dulu, biar daftar ini isinya cuma yang belum lewat.
+    bersihkan_jadwal_lewat(sekarang=sekarang, path=path,
+                           log_path=log_path, state_path=state_path)
     baris = ["🕐 Jadwal rangkaian: %s"
-             % ("NYALA" if jadwal_aktif() else "MATI")]
+             % ("NYALA" if jadwal_aktif(state_path) else "MATI")]
     daftar = semua_jadwal(path)
     if not daftar:
         baris.append("Belum ada jadwal. Tambah lewat Telegram: "
@@ -2964,6 +3098,8 @@ def format_jadwal(path=None):
     baris.append("Tambah sekali: /tambahjadwal YYYY-MM-DD "
                  "JJ:MM Nama Profil")
     baris.append("Hapus: /hapusjadwal <nomor di daftar ini>")
+    baris.append("Jadwal sekali yang sudah lewat/sudah jalan "
+                 "pindah ke log-jadwal.txt di folder bot.")
     baris.append("Matikan: /jadwalmati  Nyalakan: /jadwalnyala")
     return "\n".join(baris)
 
@@ -2974,15 +3110,17 @@ def do_jadwal(tg, chat_id):
 
 
 def simpan_jadwal_baru(jam_teks, nama_profil, tanggal_teks=None,
-                       path=None):
+                       path=None, sekarang=None):
     """Validasi + simpan satu jadwal tambahan. (ok, pesan).
 
     tanggal_teks None = tiap hari. Terisi = jalan sekali di
-    tanggal itu saja, harus YYYY-MM-DD valid dan belum lewat.
-    Jam harus JJ:MM valid, nama profil harus ada di Siluman
-    (disimpan pakai nama persisnya). Jadwal yang persis sama
-    dengan yang sudah ada ditolak biar tidak dobel.
+    tanggal itu saja, harus YYYY-MM-DD valid dan belum lewat
+    (hari ini jamnya juga belum lewat). Jam harus JJ:MM valid,
+    nama profil harus ada di Siluman (disimpan pakai nama
+    persisnya). Jadwal yang persis sama dengan yang sudah ada
+    ditolak biar tidak dobel.
     """
+    sekarang = sekarang or datetime.datetime.now()
     tanggal = None
     if tanggal_teks is not None:
         tanggal = validasi_tanggal(tanggal_teks)
@@ -2990,7 +3128,7 @@ def simpan_jadwal_baru(jam_teks, nama_profil, tanggal_teks=None,
             return False, ("Tanggalnya salah bro, format "
                            "YYYY-MM-DD tanggal beneran, "
                            "contoh 2026-12-15.")
-        if tanggal < datetime.date.today().isoformat():
+        if tanggal < sekarang.strftime("%Y-%m-%d"):
             return False, ("Tanggal %s sudah lewat bro, jadwal "
                            "tanggal lewat tidak akan jalan. "
                            "Pilih tanggal hari ini atau "
@@ -2999,6 +3137,11 @@ def simpan_jadwal_baru(jam_teks, nama_profil, tanggal_teks=None,
     if jam is None:
         return False, ("Jamnya salah bro, format JJ:MM jam "
                        "00-23 menit 00-59, contoh 04:16.")
+    if (tanggal == sekarang.strftime("%Y-%m-%d")
+            and jam < sekarang.strftime("%H:%M")):
+        return False, ("Jam %s hari ini sudah lewat bro, "
+                       "jadwalnya tidak akan jalan. Pilih jam "
+                       "sesudahnya atau tanggal besok." % jam)
     nama_teks = str(nama_profil or "").strip()
     if not nama_teks:
         return False, "Nama profilnya kosong bro, cek /profil."
@@ -3021,14 +3164,19 @@ def simpan_jadwal_baru(jam_teks, nama_profil, tanggal_teks=None,
     return True, "🕐 Jadwal ditambah: %s -> %s" % (kapan, nama)
 
 
-def hapus_jadwal_nomor(nomor, path=None):
+def hapus_jadwal_nomor(nomor, path=None, sekarang=None,
+                       log_path=None, state_path=None):
     """Hapus jadwal nomor sekian dari daftar gabungan /jadwal.
 
-    Jadwal tambahan dihapus dari jadwal-user.json. Jadwal bawaan
+    Jadwal sekali yang sudah lewat dipindah ke log-jadwal.txt
+    dulu, biar nomornya cocok dengan daftar /jadwal. Jadwal
+    tambahan dihapus dari jadwal-user.json. Jadwal bawaan
     disembunyikan persisten di file yang sama, jadi tetap hilang
     walau bot restart, tanpa edit bot.py.
     Kembalikan entri yang dihapus, atau None kalau nomor salah.
     """
+    bersihkan_jadwal_lewat(sekarang=sekarang, path=path,
+                           log_path=log_path, state_path=state_path)
     daftar = semua_jadwal(path)
     if nomor is None or nomor < 1 or nomor > len(daftar):
         return None
@@ -3358,17 +3506,25 @@ def jalankan_jadwal(tg, owner_id, jam, nama_profil):
 
 
 def cek_jadwal_sekali(tg, owner_id, sekarang=None, path=None,
-                      user_path=None):
+                      user_path=None, log_path=None):
     """Cek satu kali. Kembalikan daftar kunci jadwal yang jalan.
 
     Jadwal yang dicek gabungan bawaan + tambahan user dari
-    jadwal-user.json. Jadwal tanpa tanggal jalan tiap hari,
-    jadwal bertanggal cuma jalan di tanggal itu saja: tanggal
-    lain / sudah lewat tidak jalan. Kunci anti dobel
-    tanggal+jam+nama, jadi jadwal tambahan yang sama persis
-    dengan bawaan pun cuma jalan sekali di menit itu.
+    jadwal-user.json. Jadwal tanpa tanggal jalan tiap hari
+    dan tetap di daftar aktif. Jadwal bertanggal cuma jalan
+    di tanggal itu saja; yang sudah lewat atau sudah jalan
+    dipindah ke log-jadwal.txt (tanggal jam profil hasil)
+    dan dihapus dari daftar aktif, jadi tidak nyangkut di
+    /jadwal. Kunci anti dobel tanggal+jam+nama, jadi jadwal
+    tambahan yang sama persis dengan bawaan pun cuma jalan
+    sekali di menit itu.
     """
     sekarang = sekarang or datetime.datetime.now()
+    # Yang sudah lewat dibersihkan dulu, walau jadwal lagi
+    # mati: jadwal bertanggal yang jamnya kelewat memang
+    # tidak akan jalan lagi, tempatnya di log.
+    bersihkan_jadwal_lewat(sekarang=sekarang, path=user_path,
+                           log_path=log_path, state_path=path)
     state = load_jadwal_state(path)
     if not state["aktif"]:
         return []
@@ -3379,15 +3535,31 @@ def cek_jadwal_sekali(tg, owner_id, sekarang=None, path=None,
         if jam != jam_ini:
             continue
         if tanggal is not None and tanggal != hari_ini:
-            continue  # bukan tanggalnya / sudah lewat
+            continue  # bukan tanggalnya
         kunci = "%s %s|%s" % (hari_ini, jam, nama)
         if tanggal is not None:
             kunci += "|sekali"
         if kunci in state["terakhir"]:
-            continue  # sudah jalan menit ini, anti dobel
+            # Sudah jalan menit ini (anti dobel). Kalau entri
+            # bertanggalnya masih nyangkut, pindah ke log.
+            pindah_jadwal_ke_log(tanggal, jam, nama, "sudah jalan",
+                                 path=user_path, log_path=log_path)
+            continue
         state["terakhir"].append(kunci)
         save_jadwal_state(state, path)  # catat DULU sebelum jalan
-        jalankan_jadwal(tg, owner_id, jam, nama)
+        try:
+            berhasil = jalankan_jadwal(tg, owner_id, jam, nama)
+        except Exception:
+            pindah_jadwal_ke_log(tanggal, jam, nama,
+                                 "gagal/dilewati", path=user_path,
+                                 log_path=log_path)
+            raise
+        # Jadwal sekali yang barusan jalan langsung pindah ke
+        # log, tidak nunggu lewat. Harian tetap di daftar.
+        pindah_jadwal_ke_log(
+            tanggal, jam, nama,
+            "jalan" if berhasil else "gagal/dilewati",
+            path=user_path, log_path=log_path)
         jalan.append(kunci)
     return jalan
 
