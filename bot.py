@@ -39,10 +39,12 @@
 #        balas nomornya, bot pencet titik nomor itu.
 #        Cari kata "def do_tandai".
 #  13. rangkaian              <- /rangkaian pencet tombol berurutan
-#        langkahnya kamu edit sendiri di file langkah.txt
-#        di folder bot (satu baris satu perintah: nama tombol,
-#        "tunggu <detik>", atau "tunggu teks <tulisan>").
-#        File itu tidak ketimpa update bot. Cari "langkah.txt".
+#        Ada 3 rangkaian: masuk, gas, turu. Langkahnya kamu
+#        edit sendiri di langkah-masuk.txt / langkah-gas.txt /
+#        langkah-turu.txt di folder bot (satu baris satu
+#        perintah: nama tombol, "tunggu <detik>", atau
+#        "tunggu teks <tulisan>"). File itu tidak ketimpa
+#        update bot. Cari "langkah-masuk".
 #  14. jadwal                 <- JADWAL jam + nama profil, thread
 #        penjaga jam cek tiap 20 detik. Jadwal juga bisa
 #        ditambah/dihapus lewat Telegram: /tambahjadwal,
@@ -99,10 +101,19 @@ JADWAL_USER_PATH = os.path.join(BASE_DIR, "jadwal-user.json")
 # Jadwal harian (tanpa tanggal) tidak masuk log ini, tetap ada.
 LOG_JADWAL_PATH = os.path.join(BASE_DIR, "log-jadwal.txt")
 # Langkah rangkaian yang diedit user sendiri, satu baris satu
-# perintah. File terpisah dari bot.py, jadi update bot (caption
-# /update maupun Update Online) TIDAK menimpa langkah user.
-# Kalau file ini belum ada, bot membuatkan contohnya sendiri.
-LANGKAH_PATH = os.path.join(BASE_DIR, "langkah.txt")
+# perintah. Ada 3 rangkaian bernama masuk, gas, turu, masing-
+# masing file sendiri. File terpisah dari bot.py, jadi update
+# bot (caption /update maupun Update Online) TIDAK menimpa
+# langkah user. Kalau file-nya belum ada, bot membuatkan
+# contohnya sendiri. langkah.txt lama (sebelum ada 3 rangkaian)
+# otomatis disalin jadi langkah-masuk.txt sekali, isinya utuh.
+RANGKAIAN_NAMA = ("masuk", "gas", "turu")
+RANGKAIAN_DEFAULT = "masuk"
+LANGKAH_PATH = os.path.join(BASE_DIR, "langkah.txt")  # file lama
+LANGKAH_PATHS = {
+    nama: os.path.join(BASE_DIR, "langkah-%s.txt" % nama)
+    for nama in RANGKAIAN_NAMA
+}
 
 # Nama paket aplikasi. Ini alamat tetapnya, jangan diganti.
 SILUMAN_PKG = "com.siluman.moto"
@@ -210,16 +221,21 @@ CEKPOIN_X = 647
 CEKPOIN_Y = 1918
 #
 # =====================================================================
-# LANGKAH RANGKAIAN  <- DIEDIT DI FILE langkah.txt, BUKAN DI SINI
+# LANGKAH RANGKAIAN  <- DIEDIT DI FILE langkah-*.txt, BUKAN DI SINI
 # =====================================================================
-# Langkah rangkaian sekarang tinggal di file langkah.txt di
-# folder bot yang sama dengan bot.py ini, satu baris satu
-# perintah. File itu TERPISAH dari bot.py, jadi pas bot di-update
+# Ada 3 rangkaian: masuk (langkah-masuk.txt), gas
+# (langkah-gas.txt), turu (langkah-turu.txt), semua di folder
+# bot yang sama dengan bot.py ini, satu baris satu perintah.
+# File itu TERPISAH dari bot.py, jadi pas bot di-update
 # (caption /update atau Update Online) langkah editanmu TIDAK
-# ketimpa. Kalau langkah.txt belum ada, bot membuatkan contohnya
-# sendiri (Masuk, Presence) pas rangkaian/jadwal pertama dicek.
+# ketimpa. Kalau file-nya belum ada, bot membuatkan contohnya
+# sendiri (Masuk, Presence). langkah.txt lama disalin sekali
+# jadi langkah-masuk.txt, editan lamamu tidak hilang.
+# Tombol ▶️ Jalan Rangkaian tanya dulu pilih masuk/gas/turu.
+# Jadwal juga menyimpan pilihan rangkaiannya; jadwal lama
+# tanpa rangkaian dianggap rangkaian masuk.
 #
-# Isi langkah.txt, satu baris satu perintah, contoh:
+# Isi tiap file langkah, satu baris satu perintah, contoh:
 #   Masuk
 #   tunggu 10
 #   tunggu teks Presence
@@ -240,11 +256,12 @@ CEKPOIN_Y = 1918
 #     berhenti jujur + screenshot, sisanya tidak jalan.
 #   - Baris kosong dan baris diawali # diabaikan, bebas buat
 #     catatan.
-# Cara edit: buka langkah.txt pakai MT Manager di folder bot,
-# tambah/hapus baris, simpan. Tidak usah update bot, rangkaian
-# berikutnya langsung pakai isi terbaru.
-# Contoh awal di bawah ini cuma dipakai buat membuat langkah.txt
-# pertama kali; sesudah itu yang dipakai isi file-nya.
+# Cara edit: buka langkah-masuk.txt / langkah-gas.txt /
+# langkah-turu.txt pakai MT Manager di folder bot, tambah/hapus
+# baris, simpan. Tidak usah update bot, rangkaian berikutnya
+# langsung pakai isi terbaru.
+# Contoh awal di bawah ini cuma dipakai buat membuat file
+# langkah pertama kali; sesudah itu yang dipakai isi file-nya.
 LANGKAH_RANGKAIAN = [
     "Masuk",
     "Presence",
@@ -253,7 +270,8 @@ LANGKAH_RANGKAIAN = [
 # JADWAL OTOMATIS  <- INI YANG KAMU EDIT SENDIRI
 # =====================================================================
 # Pas jamnya tiba (jam HP), bot ganti ke profil itu, cek profil
-# aktifnya benar, lalu jalanin langkah.txt dan
+# aktifnya benar, lalu jalanin rangkaian pilihan jadwal itu
+# (masuk/gas/turu, jadwal lama tanpa pilihan = masuk) dan
 # kirim screenshot bukti ke owner.
 # Jadwal bawaan SENGAJA KOSONG, tidak ada contoh lagi biar tidak
 # bingung. Isi jadwal sendiri lewat Telegram, tanpa edit file:
@@ -262,7 +280,8 @@ LANGKAH_RANGKAIAN = [
 #   /hapusjadwal 2                 (hapus nomor dari /jadwal)
 #   tombol ➕ Tambah Jadwal         (pilihan tanggal scroll
 #     Hari ini/Besok/geser minggu-bulan atau Tiap Hari,
-#     lalu jam, lalu profil)
+#     lalu jam, lalu profil, lalu rangkaian masuk/gas/turu)
+#   /tambahjadwal gas 04:16 Moto g45 (rangkaian gas, tiap hari)
 # Jadwal itu tersimpan persisten di jadwal-user.json dan tetap
 # jalan walau bot restart / update.
 # Jadwal sekali (bertanggal) yang sudah lewat atau sudah jalan
@@ -1887,11 +1906,12 @@ def do_update_online(tg, chat_id, before_restart=None, url=None,
 # /ganti, com.gamatechno.worxspace, owner_id di file ini adalah
 # penanda validasi /update: jangan dihapus, nanti update ditolak.
 MENU = ("Bot rangkaian Siluman\n\n"
-        "▶️ Jalan Rangkaian = jalanin langkah sekarang.\n"
-        "🕐 Jadwal = lihat jadwal jam + profil.\n"
+        "▶️ Jalan Rangkaian = pilih masuk/gas/turu, jalanin "
+        "langkahnya sekarang.\n"
+        "🕐 Jadwal = lihat jadwal jam + profil + rangkaian.\n"
         "➕ Tambah Jadwal = input jadwal lewat Telegram, "
         "pilihan tanggal scroll / Tiap Hari, lalu jam, "
-        "lalu profil.\n"
+        "lalu profil, lalu rangkaian masuk/gas/turu.\n"
         "👤 Ganti Profil = pilih profil manual.\n"
         "📸 Screenshot = foto layar HP.\n"
         "⏸️ Jadwal Mati/Nyala = matikan/nyalakan jadwal.\n"
@@ -1903,30 +1923,37 @@ MENU = ("Bot rangkaian Siluman\n\n"
         "/delay /bantuan /update /updateonline\n"
         "Tambah jadwal tiap hari: /tambahjadwal 04:16 "
         "Moto g45. Sekali: /tambahjadwal 2026-12-15 04:16 "
-        "Moto g45. Hapus: "
+        "Moto g45. Pilih rangkaian: /tambahjadwal gas 04:16 "
+        "Moto g45 (tanpa itu = masuk). Hapus: "
         "/hapusjadwal <nomor dari /jadwal>. Jadwal sekali yang "
         "sudah lewat/sudah jalan pindah ke log-jadwal.txt, "
         "daftar /jadwal cuma yang belum lewat. Langkah diedit di "
-        "file langkah.txt di folder bot, tidak ketimpa update. "
+        "langkah-masuk.txt / langkah-gas.txt / langkah-turu.txt "
+        "di folder bot, tidak ketimpa update. "
         "Bot ini owner-only.")
 
 BANTUAN = (
     "Bantuan bot rangkaian Siluman\n\n"
-    "▶️ /rangkaian jalanin langkah.txt sekarang: bot buka "
+    "▶️ /rangkaian tanya pilih masuk/gas/turu dulu "
+    "(/rangkaian gas langsung jalan gas): bot buka "
     "Worxspace, tunggu tiap tombol muncul dan bisa dipencet "
     "(masih abu/disabled ditunggu sampai aktif/biru), pencet "
     "pakai nama, kirim screenshot hasil.\n"
     "🕐 /jadwal lihat daftar jadwal bernomor + status "
     "nyala/mati. Pas jamnya, bot ganti profil sesuai jadwal, "
-    "cek profil aktifnya benar, jalanin rangkaian, kirim "
+    "cek profil aktifnya benar, jalanin rangkaian pilihan "
+    "jadwal itu (masuk/gas/turu), kirim "
     "screenshot bukti ke owner. Gagal ganti profil = lapor, "
     "rangkaian tidak dilanjutkan.\n"
     "➕ Input jadwal lewat Telegram: pencet tombol "
     "➕ Tambah Jadwal (pilihan tanggal scroll Hari ini/"
     "Besok/tanggal berikutnya, geser ◀ ▶ minggu/bulan, "
     "atau 🔁 Tiap Hari, lalu ketik jam JJ:MM, lalu tombol "
-    "pilihan profil). Langsung juga bisa: /tambahjadwal "
-    "04:16 Moto g45 = tiap hari, /tambahjadwal 2026-12-15 "
+    "pilihan profil, lalu tombol rangkaian masuk/gas/turu). "
+    "Langsung juga bisa: /tambahjadwal "
+    "04:16 Moto g45 = tiap hari rangkaian masuk, "
+    "/tambahjadwal gas 04:16 Moto g45 = rangkaian gas, "
+    "/tambahjadwal 2026-12-15 "
     "04:16 Moto g45 = sekali di tanggal itu saja, tanggal "
     "lewat tidak jalan. Jam 00-23, menit 00-59, nama "
     "profil harus "
@@ -1936,19 +1963,24 @@ BANTUAN = (
     "di /jadwal.\n"
     "Jadwal sekali (bertanggal) yang sudah lewat atau sudah "
     "jalan otomatis dipindah ke file log-jadwal.txt di folder "
-    "bot (isinya tanggal jam profil hasil) dan hilang dari "
+    "bot (isinya tanggal jam profil rangkaian hasil) dan "
+    "hilang dari "
     "daftar /jadwal. Jadwal harian tetap ada di daftar.\n"
     "/jadwalmati matikan jadwal sementara, /jadwalnyala "
     "nyalakan lagi. Statusnya tersimpan walau bot restart.\n"
     "Tidak ada jadwal contoh bawaan, daftar mulai kosong, "
     "isi sendiri lewat /tambahjadwal atau tombol ➕.\n"
-    "Edit langkah: buka file langkah.txt di folder bot pakai "
+    "Edit langkah: ada 3 rangkaian masuk/gas/turu, buka file "
+    "langkah-masuk.txt / langkah-gas.txt / langkah-turu.txt "
+    "di folder bot pakai "
     "MT Manager, satu baris satu perintah. Baris nama tombol "
     "persis dari /struktur = pencet tombol itu. Baris "
     "tunggu 10 = diam 10 detik. Baris tunggu teks Presence = "
     "nunggu tulisan itu muncul (struktur/OCR, maks 60 detik). "
-    "langkah.txt tidak ketimpa update bot; belum ada = bot "
-    "buatkan contoh Masuk/Presence.\n"
+    "File langkah tidak ketimpa update bot; belum ada = bot "
+    "buatkan contoh Masuk/Presence. langkah.txt lama disalin "
+    "jadi langkah-masuk.txt. Jadwal lama tanpa rangkaian "
+    "dianggap masuk.\n"
     "👤 /ganti pilih profil manual, /profil lihat daftar. "
     "📸 /screenshot foto layar. Perintah bantu lain tetap "
     "ada: /struktur /pencet /tap /tandai /ocr /delay.\n"
@@ -2386,36 +2418,107 @@ def do_tandai_pilih(tg, chat_id, nomor):
 
 
 
-# --- Rangkaian: pencet tombol berurutan dari langkah.txt --------
-# Langkahnya ada di file langkah.txt di folder bot, diedit user
-# sendiri pakai MT Manager. Di sini cuma mesinnya: baca file itu,
+# --- Rangkaian: pencet tombol berurutan dari langkah-*.txt ------
+# Ada 3 rangkaian: masuk, gas, turu. Langkahnya ada di file
+# langkah-masuk.txt / langkah-gas.txt / langkah-turu.txt di
+# folder bot, diedit user sendiri pakai MT Manager. Di sini
+# cuma mesinnya: baca file rangkaian yang dipilih,
 # tunggu tombol muncul + sudah bisa dipencet (enabled, tidak
 # abu-abu), pencet, lanjut. Nama tidak ketemu = berhenti, tidak
 # nebak titik. Tidak ada tombol menu baru buat ini, menu tetap
 # yang sudah ada.
 
-# Isi contoh langkah.txt yang dibuat bot kalau file-nya belum ada.
-LANGKAH_CONTOH = (
-    "# Langkah rangkaian, satu baris satu perintah.\n"
-    "# Nama tombol = bot pencet tombol itu (tunggu sampai aktif).\n"
-    "# tunggu <detik> = bot diam menunggu, contoh: tunggu 10\n"
-    "# tunggu teks <tulisan> = nunggu tulisan muncul di layar,\n"
-    "# contoh: tunggu teks Presence\n"
-    "# Baris diawali # dan baris kosong diabaikan.\n"
-    "Masuk\n"
-    "Presence\n")
+# Isi contoh file langkah yang dibuat bot kalau belum ada.
+def langkah_contoh(nama_rangkaian):
+    return (
+        "# Langkah rangkaian %s, satu baris satu perintah.\n"
+        "# Nama tombol = bot pencet tombol itu (tunggu sampai aktif).\n"
+        "# tunggu <detik> = bot diam menunggu, contoh: tunggu 10\n"
+        "# tunggu teks <tulisan> = nunggu tulisan muncul di layar,\n"
+        "# contoh: tunggu teks Presence\n"
+        "# Baris diawali # dan baris kosong diabaikan.\n"
+        "Masuk\n"
+        "Presence\n" % nama_rangkaian)
 
 
-def baca_langkah(path=None):
-    """Baca langkah.txt. Kembalikan daftar baris perintahnya.
+LANGKAH_CONTOH = langkah_contoh(RANGKAIAN_DEFAULT)
 
-    File belum ada = bot buatkan contohnya (Masuk, Presence)
-    dulu, lalu baca isinya. File sudah ada = isinya dipakai apa
-    adanya, TIDAK pernah ditimpa bot, jadi editan user aman dari
-    update bot. Baris kosong dan baris diawali # diabaikan.
+
+def normalisasi_rangkaian(nama):
+    """Nama rangkaian valid -> 'masuk'/'gas'/'turu', selain itu None.
+
+    Kosong/None = rangkaian default masuk (jadwal lama yang
+    belum menyimpan pilihan rangkaian dianggap masuk).
     """
-    path = path or LANGKAH_PATH
-    if not os.path.exists(path):
+    teks = str(nama or "").strip().lower()
+    if not teks:
+        return RANGKAIAN_DEFAULT
+    return teks if teks in RANGKAIAN_NAMA else None
+
+
+def path_langkah(nama_rangkaian=RANGKAIAN_DEFAULT):
+    nama = normalisasi_rangkaian(nama_rangkaian)
+    if nama is None:
+        raise ValueError("rangkaian tidak dikenal: %s "
+                         "(pilih masuk, gas, atau turu)"
+                         % nama_rangkaian)
+    return LANGKAH_PATHS[nama]
+
+
+def pastikan_file_langkah(nama_rangkaian=None):
+    """Buatkan file langkah yang belum ada. Kembalikan daftar path.
+
+    nama_rangkaian None = ketiganya (masuk, gas, turu).
+    File yang sudah ada TIDAK pernah ditimpa, jadi editan user
+    aman dari update bot. Khusus masuk: kalau langkah.txt lama
+    ada dan langkah-masuk.txt belum ada, isi lama disalin utuh
+    jadi langkah-masuk.txt (migrasi sekali, file lama dibiarkan).
+    """
+    if nama_rangkaian is None:
+        nama_list = list(RANGKAIAN_NAMA)
+    else:
+        nama = normalisasi_rangkaian(nama_rangkaian)
+        if nama is None:
+            raise ValueError("rangkaian tidak dikenal: %s "
+                             "(pilih masuk, gas, atau turu)"
+                             % nama_rangkaian)
+        nama_list = [nama]
+    hasil = []
+    for nama in nama_list:
+        path = LANGKAH_PATHS[nama]
+        if not os.path.exists(path):
+            if nama == RANGKAIAN_DEFAULT and \
+                    os.path.exists(LANGKAH_PATH):
+                with open(LANGKAH_PATH, "r", encoding="utf-8",
+                          errors="replace") as fh:
+                    isi = fh.read()
+            else:
+                isi = langkah_contoh(nama)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(isi)
+        hasil.append(path)
+    return hasil
+
+
+def baca_langkah(nama_rangkaian=RANGKAIAN_DEFAULT, path=None):
+    """Baca file langkah satu rangkaian. Daftar baris perintahnya.
+
+    nama_rangkaian: "masuk" / "gas" / "turu" (kosong = masuk).
+    File belum ada = bot buatkan contohnya dulu (langkah.txt
+    lama disalin jadi langkah-masuk.txt), lalu baca isinya.
+    File sudah ada = isinya dipakai apa adanya, TIDAK pernah
+    ditimpa bot. Baris kosong dan diawali # diabaikan.
+    path eksplisit cuma buat tes / pemakaian lama: kalau
+    argumen pertama kelihatan seperti path file, dipakai
+    sebagai path langsung.
+    """
+    if path is None and nama_rangkaian and \
+            (os.sep in str(nama_rangkaian)
+             or str(nama_rangkaian).endswith(".txt")):
+        path = str(nama_rangkaian)
+    if path is None:
+        path = pastikan_file_langkah(nama_rangkaian)[0]
+    elif not os.path.exists(path):
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(LANGKAH_CONTOH)
     with open(path, "r", encoding="utf-8", errors="replace") as fh:
@@ -2424,8 +2527,39 @@ def baca_langkah(path=None):
             if b.strip() and not b.strip().startswith("#")]
 
 
+def pilihan_rangkaian_keyboard(awalan="rangkaian"):
+    """Tombol pilih rangkaian masuk / gas / turu.
+
+    awalan callback: "rangkaian" buat jalan manual,
+    "jadwalrangkaian" buat tahap terakhir tambah jadwal.
+    Ini bukan tombol menu utama baru, cuma pilihan sesudah
+    tombol ▶️ Jalan Rangkaian / ➕ Tambah Jadwal dipencet.
+    """
+    return {"inline_keyboard": [
+        [{"text": "▶️ masuk", "callback_data": awalan + ":masuk"},
+         {"text": "▶️ gas", "callback_data": awalan + ":gas"},
+         {"text": "▶️ turu", "callback_data": awalan + ":turu"}],
+        [{"text": "❌ Batal",
+          "callback_data": "aksi:batalrangkaian"}],
+    ]}
+
+
+def tampilkan_pilihan_rangkaian(tg, chat_id):
+    """Tombol ▶️ Jalan Rangkaian: tanya dulu masuk/gas/turu."""
+    try:
+        pastikan_file_langkah()
+    except OSError:
+        pass  # gagal buat contoh dilaporkan pas rangkaian jalan
+    tg.send_message(
+        chat_id,
+        "▶️ Rangkaian yang mana bro? Pencet masuk, gas, "
+        "atau turu.\n"
+        "Langkahnya di langkah-masuk.txt / langkah-gas.txt / "
+        "langkah-turu.txt di folder bot.",
+        reply_markup=pilihan_rangkaian_keyboard("rangkaian"))
+
 def parse_langkah(baris):
-    """Satu baris langkah.txt -> (jenis, nilai).
+    """Satu baris file langkah -> (jenis, nilai).
 
     - "tunggu 10" / "tunggu 10 detik" -> ("tunggu_detik", 10.0)
     - "tunggu teks Presence"          -> ("tunggu_teks", "Presence")
@@ -2600,11 +2734,13 @@ def _kirim_screenshot_rangkaian(tg, chat_id, caption):
                         + "\nScreenshot gagal: %s" % exc)
 
 
-def _do_rangkaian_isi(tg, chat_id, langkah=None):
-    """Jalankan langkah.txt berurutan, lapor tiap langkah.
+def _do_rangkaian_isi(tg, chat_id, langkah=None,
+                      nama_rangkaian=RANGKAIAN_DEFAULT):
+    """Jalankan satu rangkaian berurutan, lapor tiap langkah.
 
-    Langkah dibaca dari langkah.txt di folder bot (belum ada =
-    bot buatkan contoh Masuk/Presence). Buka Worxspace dulu (izin
+    Langkah dibaca dari langkah-<nama>.txt di folder bot
+    (masuk/gas/turu; belum ada = bot buatkan contohnya).
+    Buka Worxspace dulu (izin
     otomatis lewat open_worxspace), lalu tiap baris dijalankan:
     nama tombol ditunggu muncul + bisa dipencet (enabled, tidak
     abu) maks 60 detik dicek tiap 3 detik, "tunggu <detik>" diam
@@ -2612,12 +2748,16 @@ def _do_rangkaian_isi(tg, chat_id, langkah=None):
     struktur/OCR maks 60 detik. Gagal di satu langkah = berhenti
     jujur + screenshot, langkah sisanya tidak dijalankan.
     """
+    nama_rangkaian = (normalisasi_rangkaian(nama_rangkaian)
+                      or RANGKAIAN_DEFAULT)
+    nama_file = "langkah-%s.txt" % nama_rangkaian
     if langkah is None:
         try:
-            langkah = baca_langkah()
-        except OSError as exc:
-            tg.send_message(chat_id, "Baca langkah.txt gagal: %s. "
-                                     "Rangkaian berhenti." % exc)
+            langkah = baca_langkah(nama_rangkaian)
+        except (OSError, ValueError) as exc:
+            tg.send_message(chat_id, "Baca %s gagal: %s. "
+                                     "Rangkaian berhenti."
+                            % (nama_file, exc))
             show_control_menu(tg, chat_id)
             return
     langkah = [str(n).strip() for n in (langkah or [])
@@ -2625,17 +2765,17 @@ def _do_rangkaian_isi(tg, chat_id, langkah=None):
     if not langkah:
         tg.send_message(
             chat_id,
-            "langkah.txt masih kosong bro. Edit file langkah.txt "
+            "%s masih kosong bro. Edit file %s "
             "di folder bot pakai MT Manager: satu baris satu "
             "perintah, contoh baris pertama Masuk, baris kedua "
             "Presence. Bisa juga baris tunggu 10 atau "
-            "tunggu teks Presence.")
+            "tunggu teks Presence." % (nama_file, nama_file))
         show_control_menu(tg, chat_id)
         return
     tg.send_message(
         chat_id,
-        "Rangkaian mulai bro, %d langkah: %s"
-        % (len(langkah), " -> ".join(langkah)))
+        "Rangkaian %s mulai bro, %d langkah: %s"
+        % (nama_rangkaian, len(langkah), " -> ".join(langkah)))
     wake_screen()
     try:
         open_worxspace()
@@ -2665,8 +2805,8 @@ def _do_rangkaian_isi(tg, chat_id, langkah=None):
                     'Langkah %d: tulisan "%s" TIDAK muncul-muncul '
                     "dalam 60 detik. Rangkaian berhenti di sini, "
                     "langkah sisanya tidak jalan. Cek tulisannya "
-                    "di langkah.txt, samakan dengan yang di layar."
-                    % (nomor, nilai))
+                    "di %s, samakan dengan yang di layar."
+                    % (nomor, nilai, nama_file))
                 show_control_menu(tg, chat_id)
                 return
             tg.send_message(
@@ -2700,7 +2840,7 @@ def _do_rangkaian_isi(tg, chat_id, langkah=None):
                 "dipencet (masih abu) dalam 60 detik. Rangkaian "
                 "berhenti di sini, tidak ada yang dipencet di "
                 "langkah ini. Cek nama tombolnya pakai /struktur, "
-                "samakan dengan langkah.txt." % (nomor, nama))
+                "samakan dengan %s." % (nomor, nama, nama_file))
             show_control_menu(tg, chat_id)
             return
         x, y = ketemu["tengah"]
@@ -2725,20 +2865,39 @@ def _do_rangkaian_isi(tg, chat_id, langkah=None):
     time.sleep(get_screenshot_delay())
     _kirim_screenshot_rangkaian(
         tg, chat_id,
-        "Rangkaian selesai bro, %d langkah semua jalan. "
-        "Ini hasil akhirnya." % len(langkah))
+        "Rangkaian %s selesai bro, %d langkah semua jalan. "
+        "Ini hasil akhirnya." % (nama_rangkaian, len(langkah)))
     show_control_menu(tg, chat_id)
 
 
 
-def do_rangkaian(tg, chat_id, langkah=None):
-    """Rangkaian manual: satu saja, tidak tabrakan jadwal."""
+def do_rangkaian(tg, chat_id, langkah=None, nama_rangkaian=None):
+    """Rangkaian manual: tanya masuk/gas/turu dulu.
+
+    nama_rangkaian terisi = langsung jalan rangkaian itu.
+    langkah terisi (tes/pemakaian lama) = langsung jalan
+    langkah itu. Dua-duanya kosong = tampilkan pilihan
+    masuk/gas/turu, belum ada yang dijalankan.
+    Satu saja, tidak tabrakan jadwal.
+    """
+    if langkah is None and nama_rangkaian is None:
+        tampilkan_pilihan_rangkaian(tg, chat_id)
+        return False
+    nama = normalisasi_rangkaian(nama_rangkaian)
+    if nama is None:
+        tg.send_message(
+            chat_id,
+            "Rangkaian %s tidak ada bro, pilih masuk, gas, "
+            "atau turu." % nama_rangkaian,
+            reply_markup=pilihan_rangkaian_keyboard("rangkaian"))
+        return False
     if not aksi_lock.acquire(blocking=False):
         tg.send_message(chat_id, "Sabar bro, rangkaian/jadwal "
                                  "sebelumnya masih jalan.")
         return False
     try:
-        _do_rangkaian_isi(tg, chat_id, langkah)
+        _do_rangkaian_isi(tg, chat_id, langkah,
+                          nama_rangkaian=nama)
         return True
     finally:
         aksi_lock.release()
@@ -2819,20 +2978,27 @@ def validasi_tanggal(teks):
 
 
 def _baris_jadwal_valid(baris):
-    """Satu baris jadwal -> (tanggal, jam, nama) valid, atau None.
+    """Satu baris jadwal -> (tanggal, jam, nama, rangkaian).
 
-    tanggal None = jalan tiap hari (format lama). Format yang
+    tanggal None = jalan tiap hari (format lama). rangkaian
+    salah satu masuk/gas/turu; tidak ada/kosong = masuk
+    (jadwal lama sebelum ada 3 rangkaian). Format yang
     diterima, biar jadwal-user.json lama tetap kebaca:
       {"jam": "04:16", "nama": "Moto g45"}            tiap hari
-      {"tanggal": "2026-12-15", "jam": ..., "nama": ...} sekali
+      {"tanggal": "2026-12-15", "jam": ..., "nama": ...,
+       "rangkaian": "gas"}                            sekali
       ["04:16", "Moto g45"]                           tiap hari
       ["2026-12-15", "04:16", "Moto g45"]             sekali
+      ["2026-12-15", "04:16", "Moto g45", "turu"]     sekali
+    Rangkaian tidak dikenal = baris tidak valid.
     """
     tanggal = None
+    rangkaian = None
     if isinstance(baris, dict):
         tanggal = baris.get("tanggal", baris.get("date"))
         jam = baris.get("jam")
         nama = baris.get("nama", baris.get("name"))
+        rangkaian = baris.get("rangkaian", baris.get("langkah"))
     else:
         try:
             isi = list(baris)
@@ -2842,26 +3008,32 @@ def _baris_jadwal_valid(baris):
             jam, nama = isi
         elif len(isi) == 3:
             tanggal, jam, nama = isi
+        elif len(isi) == 4:
+            tanggal, jam, nama, rangkaian = isi
         else:
             return None
     if tanggal is not None:
         tanggal = validasi_tanggal(tanggal)
         if tanggal is None:
             return None
+    rangkaian = normalisasi_rangkaian(rangkaian)
+    if rangkaian is None:
+        return None
     jam = validasi_jam(jam)
     nama = str(nama or "").strip()
-    return (tanggal, jam, nama) if jam and nama else None
+    return (tanggal, jam, nama, rangkaian) if jam and nama else None
 
 
 def load_jadwal_user(path=None):
     """Baca jadwal-user.json: jadwal tambahan + bawaan disembunyikan.
 
     Format file: {"jadwal": [{"jam": "04:16", "nama": "Moto g45"},
-    {"tanggal": "2026-12-15", "jam": "04:16", "nama": "Moto g45"}],
-    "sembunyi_bawaan": [["05:30", "Moto g45"]]}. Tanpa "tanggal"
-    = tiap hari (format lama), pakai "tanggal" = jalan sekali di
-    tanggal itu saja. File rusak/belum ada = kosong, jadwal
-    bawaan tetap jalan.
+    {"tanggal": "2026-12-15", "jam": "04:16", "nama": "Moto g45",
+    "rangkaian": "gas"}], "sembunyi_bawaan": [["05:30",
+    "Moto g45"]]}. Tanpa "tanggal" = tiap hari (format lama),
+    pakai "tanggal" = jalan sekali di tanggal itu saja. Tanpa
+    "rangkaian" = rangkaian masuk (jadwal lama). File
+    rusak/belum ada = kosong, jadwal bawaan tetap jalan.
     """
     path = path or JADWAL_USER_PATH
     hasil = {"jadwal": [], "sembunyi_bawaan": []}
@@ -2886,19 +3058,27 @@ def save_jadwal_user(data, path=None):
     """Simpan jadwal-user.json atomik (tmp + fsync + replace)."""
     path = path or JADWAL_USER_PATH
     def bentuk(baris):
-        # Tiap hari ditulis TANPA tanggal, persis format lama,
-        # jadi file tetap kebaca versi bot sebelumnya juga.
-        tanggal, jam, nama = baris
-        hasil = {"jam": jam, "nama": nama}
+        # Tiap hari + rangkaian masuk ditulis TANPA tanggal dan
+        # TANPA rangkaian, persis format lama, jadi file tetap
+        # kebaca versi bot sebelumnya juga. Rangkaian gas/turu
+        # ditulis sebagai "rangkaian": "gas"/"turu".
+        tanggal, jam, nama, rangkaian = baris
+        hasil = {}
         if tanggal:
-            hasil = {"tanggal": tanggal, "jam": jam, "nama": nama}
+            hasil["tanggal"] = tanggal
+        hasil["jam"] = jam
+        hasil["nama"] = nama
+        if rangkaian != RANGKAIAN_DEFAULT:
+            hasil["rangkaian"] = rangkaian
         return hasil
 
     isi = {
         "jadwal": [bentuk(baris)
                    for baris in data.get("jadwal") or []],
         "sembunyi_bawaan": [
-            [baris[1], baris[2]] if baris[0] is None
+            [baris[1], baris[2]]
+            if baris[0] is None
+            and baris[3] == RANGKAIAN_DEFAULT
             else bentuk(baris)
             for baris in data.get("sembunyi_bawaan") or []],
     }
@@ -2914,6 +3094,7 @@ def semua_jadwal(path=None):
     """Daftar gabungan bawaan + tambahan user, urut tampil /jadwal.
 
     Tiap entri: {"tanggal" (None = tiap hari), "jam", "nama",
+    "rangkaian": "masuk"/"gas"/"turu" (lama = masuk),
     "sumber": "bawaan"/"tambahan",
     "indeks_user": posisi di jadwal-user.json atau None}.
     Jadwal bawaan yang sudah dihapus lewat /hapusjadwal
@@ -2933,19 +3114,22 @@ def semua_jadwal(path=None):
             sembunyi[valid] -= 1
             continue
         hasil.append({"tanggal": valid[0], "jam": valid[1],
-                      "nama": valid[2], "sumber": "bawaan",
-                      "indeks_user": None})
-    for i, (tanggal, jam, nama) in enumerate(data["jadwal"]):
+                      "nama": valid[2], "rangkaian": valid[3],
+                      "sumber": "bawaan", "indeks_user": None})
+    for i, (tanggal, jam, nama, rangkaian) in \
+            enumerate(data["jadwal"]):
         hasil.append({"tanggal": tanggal, "jam": jam, "nama": nama,
+                      "rangkaian": rangkaian,
                       "sumber": "tambahan", "indeks_user": i})
     return hasil
 
 
 def jadwal_valid(jadwal=None, path=None):
-    """Daftar (tanggal, jam, nama) yang jalan: bawaan + user.
+    """Daftar (tanggal, jam, nama, rangkaian) yang jalan.
 
     tanggal None = tiap hari, tanggal terisi = sekali di
-    tanggal itu saja.
+    tanggal itu saja. rangkaian masuk/gas/turu, jadwal lama
+    tanpa rangkaian = masuk.
 
     Kalau jadwal diberikan eksplisit, cuma daftar itu yang
     disaring (buat tes / pemakaian lama).
@@ -2957,21 +3141,26 @@ def jadwal_valid(jadwal=None, path=None):
             if valid:
                 hasil.append(valid)
         return hasil
-    return [(e["tanggal"], e["jam"], e["nama"])
+    return [(e["tanggal"], e["jam"], e["nama"], e["rangkaian"])
             for e in semua_jadwal(path)]
 
 
-def _tulis_log_jadwal(tanggal, jam, nama, hasil, log_path=None):
-    """Tambah satu baris ke log-jadwal.txt: tanggal jam profil hasil."""
+def _tulis_log_jadwal(tanggal, jam, nama, hasil, log_path=None,
+                      rangkaian=RANGKAIAN_DEFAULT):
+    """Tambah baris ke log-jadwal.txt: tanggal jam profil rangkaian hasil."""
     path = log_path or LOG_JADWAL_PATH
     with open(path, "a", encoding="utf-8") as fh:
-        fh.write("%s %s -> %s : %s\n" % (tanggal, jam, nama, hasil))
+        fh.write("%s %s -> %s [rangkaian %s] : %s\n"
+                 % (tanggal, jam, nama,
+                    normalisasi_rangkaian(rangkaian)
+                    or RANGKAIAN_DEFAULT, hasil))
         fh.flush()
         os.fsync(fh.fileno())
 
 
-def _hapus_entri_jadwal(tanggal, jam, nama, path=None):
-    """Hapus semua entri persis (tanggal, jam, nama) dari aktif.
+def _hapus_entri_jadwal(tanggal, jam, nama, path=None,
+                        rangkaian=RANGKAIAN_DEFAULT):
+    """Hapus entri persis (tanggal, jam, nama, rangkaian).
 
     Jadwal tambahan dihapus dari jadwal-user.json, jadwal
     bawaan disembunyikan persisten di file yang sama. Jadwal
@@ -2980,7 +3169,9 @@ def _hapus_entri_jadwal(tanggal, jam, nama, path=None):
     """
     if tanggal is None:
         return 0
-    kunci = (tanggal, jam, nama)
+    kunci = (tanggal, jam, nama,
+             normalisasi_rangkaian(rangkaian)
+             or RANGKAIAN_DEFAULT)
     data = load_jadwal_user(path)
     sebelum = len(data["jadwal"])
     data["jadwal"] = [b for b in data["jadwal"] if b != kunci]
@@ -2999,7 +3190,8 @@ def _hapus_entri_jadwal(tanggal, jam, nama, path=None):
 
 
 def pindah_jadwal_ke_log(tanggal, jam, nama, hasil, path=None,
-                         log_path=None):
+                         log_path=None,
+                         rangkaian=RANGKAIAN_DEFAULT):
     """Pindah satu jadwal bertanggal ke log-jadwal.txt.
 
     Tulis log dulu, baru hapus dari daftar aktif. Jadwalnya
@@ -3010,18 +3202,23 @@ def pindah_jadwal_ke_log(tanggal, jam, nama, hasil, path=None,
     if tanggal is None:
         return False
     with jadwal_log_lock:
-        ada = any((e["tanggal"], e["jam"], e["nama"])
-                  == (tanggal, jam, nama)
+        rangkaian = (normalisasi_rangkaian(rangkaian)
+                     or RANGKAIAN_DEFAULT)
+        ada = any((e["tanggal"], e["jam"], e["nama"],
+                   e["rangkaian"])
+                  == (tanggal, jam, nama, rangkaian)
                   for e in semua_jadwal(path))
         if not ada:
             return False
         try:
-            _tulis_log_jadwal(tanggal, jam, nama, hasil, log_path)
+            _tulis_log_jadwal(tanggal, jam, nama, hasil, log_path,
+                              rangkaian=rangkaian)
         except OSError as exc:
             print("Tulis log-jadwal.txt gagal: %s" % exc,
                   flush=True)
             return False
-        _hapus_entri_jadwal(tanggal, jam, nama, path)
+        _hapus_entri_jadwal(tanggal, jam, nama, path,
+                            rangkaian=rangkaian)
         return True
 
 
@@ -3035,7 +3232,7 @@ def bersihkan_jadwal_lewat(sekarang=None, path=None, log_path=None,
     selain itu "lewat, tidak jalan" (ditambah catatan jadwal
     mati kalau memang lagi mati). Jadwal harian dan jadwal
     bertanggal yang belum lewat tidak disentuh.
-    Kembalikan daftar (tanggal, jam, nama, hasil) yang pindah.
+    Kembalikan daftar (tanggal, jam, nama, rangkaian, hasil).
     """
     sekarang = sekarang or datetime.datetime.now()
     hari_ini = sekarang.strftime("%Y-%m-%d")
@@ -3045,18 +3242,21 @@ def bersihkan_jadwal_lewat(sekarang=None, path=None, log_path=None,
     with jadwal_log_lock:
         sudah = set()
         for entri in semua_jadwal(path):
-            tanggal, jam, nama = (entri["tanggal"], entri["jam"],
-                                  entri["nama"])
+            tanggal, jam, nama, rangkaian = (
+                entri["tanggal"], entri["jam"], entri["nama"],
+                entri["rangkaian"])
             if tanggal is None:
                 continue  # harian: tetap ada
             if tanggal > hari_ini:
                 continue
             if tanggal == hari_ini and jam >= jam_ini:
                 continue  # belum lewat / lagi jamnya
-            if (tanggal, jam, nama) in sudah:
+            if (tanggal, jam, nama, rangkaian) in sudah:
                 continue  # dobel bawaan+tambahan: satu log saja
-            sudah.add((tanggal, jam, nama))
+            sudah.add((tanggal, jam, nama, rangkaian))
             kunci = "%s %s|%s|sekali" % (tanggal, jam, nama)
+            if rangkaian != RANGKAIAN_DEFAULT:
+                kunci += "|" + rangkaian
             if kunci in state["terakhir"]:
                 hasil = "sudah jalan"
             elif not state["aktif"]:
@@ -3064,8 +3264,10 @@ def bersihkan_jadwal_lewat(sekarang=None, path=None, log_path=None,
             else:
                 hasil = "lewat, tidak jalan"
             if pindah_jadwal_ke_log(tanggal, jam, nama, hasil,
-                                    path=path, log_path=log_path):
-                pindah.append((tanggal, jam, nama, hasil))
+                                    path=path, log_path=log_path,
+                                    rangkaian=rangkaian):
+                pindah.append((tanggal, jam, nama, rangkaian,
+                               hasil))
     return pindah
 
 
@@ -3086,17 +3288,23 @@ def format_jadwal(path=None, sekarang=None, log_path=None,
         kapan = ("%s %s, sekali" % (entri["tanggal"], entri["jam"])
                  if entri["tanggal"]
                  else "%s, tiap hari" % entri["jam"])
-        baris.append("%d. %s -> %s (%s)"
-                     % (i, kapan, entri["nama"], entri["sumber"]))
-    try:
-        langkah = baca_langkah()
-    except OSError:
-        langkah = LANGKAH_RANGKAIAN
-    baris.append("\nLangkah (langkah.txt): %s"
-                 % (" -> ".join(langkah) if langkah else "(kosong)"))
+        baris.append("%d. %s -> %s [rangkaian %s] (%s)"
+                     % (i, kapan, entri["nama"],
+                        entri["rangkaian"], entri["sumber"]))
+    for nama_rangkaian in RANGKAIAN_NAMA:
+        try:
+            langkah = baca_langkah(nama_rangkaian)
+        except (OSError, ValueError):
+            langkah = LANGKAH_RANGKAIAN
+        baris.append("\nLangkah %s (langkah-%s.txt): %s"
+                     % (nama_rangkaian, nama_rangkaian,
+                        " -> ".join(langkah)
+                        if langkah else "(kosong)"))
     baris.append("Tambah tiap hari: /tambahjadwal JJ:MM Nama Profil")
     baris.append("Tambah sekali: /tambahjadwal YYYY-MM-DD "
                  "JJ:MM Nama Profil")
+    baris.append("Pilih rangkaian: /tambahjadwal gas JJ:MM "
+                 "Nama Profil (masuk/gas/turu, tanpa itu = masuk)")
     baris.append("Hapus: /hapusjadwal <nomor di daftar ini>")
     baris.append("Jadwal sekali yang sudah lewat/sudah jalan "
                  "pindah ke log-jadwal.txt di folder bot.")
@@ -3110,16 +3318,22 @@ def do_jadwal(tg, chat_id):
 
 
 def simpan_jadwal_baru(jam_teks, nama_profil, tanggal_teks=None,
-                       path=None, sekarang=None):
+                       path=None, sekarang=None,
+                       rangkaian=RANGKAIAN_DEFAULT):
     """Validasi + simpan satu jadwal tambahan. (ok, pesan).
 
     tanggal_teks None = tiap hari. Terisi = jalan sekali di
     tanggal itu saja, harus YYYY-MM-DD valid dan belum lewat
     (hari ini jamnya juga belum lewat). Jam harus JJ:MM valid,
     nama profil harus ada di Siluman (disimpan pakai nama
-    persisnya). Jadwal yang persis sama dengan yang sudah ada
-    ditolak biar tidak dobel.
+    persisnya). rangkaian masuk/gas/turu disimpan di jadwal;
+    kosong = masuk (jadwal lama). Jadwal yang persis sama
+    (termasuk rangkaiannya) ditolak biar tidak dobel.
     """
+    rangkaian = normalisasi_rangkaian(rangkaian)
+    if rangkaian is None:
+        return False, ("Rangkaiannya salah bro, pilih masuk, "
+                       "gas, atau turu.")
     sekarang = sekarang or datetime.datetime.now()
     tanggal = None
     if tanggal_teks is not None:
@@ -3155,13 +3369,16 @@ def simpan_jadwal_baru(jam_teks, nama_profil, tanggal_teks=None,
     nama = str(profile.get("name"))
     kapan = ("%s %s" % (tanggal, jam) if tanggal
              else "%s tiap hari" % jam)
-    if (tanggal, jam, nama) in jadwal_valid(path=path):
-        return False, ("Jadwal %s -> %s sudah ada bro, "
-                       "tidak ditambah dobel." % (kapan, nama))
+    if (tanggal, jam, nama, rangkaian) in \
+            jadwal_valid(path=path):
+        return False, ("Jadwal %s -> %s [rangkaian %s] sudah "
+                       "ada bro, tidak ditambah dobel."
+                       % (kapan, nama, rangkaian))
     data = load_jadwal_user(path)
-    data["jadwal"].append((tanggal, jam, nama))
+    data["jadwal"].append((tanggal, jam, nama, rangkaian))
     save_jadwal_user(data, path)
-    return True, "🕐 Jadwal ditambah: %s -> %s" % (kapan, nama)
+    return True, ("🕐 Jadwal ditambah: %s -> %s "
+                  "[rangkaian %s]" % (kapan, nama, rangkaian))
 
 
 def hapus_jadwal_nomor(nomor, path=None, sekarang=None,
@@ -3186,18 +3403,43 @@ def hapus_jadwal_nomor(nomor, path=None, sekarang=None,
         del data["jadwal"][entri["indeks_user"]]
     else:
         data["sembunyi_bawaan"].append(
-            (entri["tanggal"], entri["jam"], entri["nama"]))
+            (entri["tanggal"], entri["jam"], entri["nama"],
+             entri["rangkaian"]))
     save_jadwal_user(data, path)
     return entri
 
 
 def do_tambahjadwal(tg, chat_id, arg):
-    """Perintah tambah jadwal, dua bentuk:
+    """Perintah tambah jadwal, bentuknya:
 
     /tambahjadwal JJ:MM Nama Profil              -> tiap hari
     /tambahjadwal YYYY-MM-DD JJ:MM Nama Profil   -> sekali
+    Rangkaian boleh ditulis di depan (masuk/gas/turu) atau
+    di belakang pakai kata rangkaian:
+    /tambahjadwal gas 04:16 Moto g45
+    /tambahjadwal 2026-12-15 04:16 Moto g45 rangkaian turu
+    Tanpa rangkaian = masuk.
     """
     teks = str(arg or "").strip()
+    rangkaian = RANGKAIAN_DEFAULT
+    cocok = re.fullmatch(r"(.+?)\s+rangkaian\s+(\S+)", teks,
+                         re.IGNORECASE)
+    if cocok:
+        pilihan = normalisasi_rangkaian(cocok.group(2))
+        if pilihan is None or not cocok.group(2).strip():
+            tg.send_message(
+                chat_id,
+                "Rangkaiannya salah bro, pilih masuk, gas, "
+                "atau turu.",
+                reply_markup=main_menu_keyboard())
+            return
+        rangkaian = pilihan
+        teks = cocok.group(1).strip()
+    else:
+        kata = teks.split(None, 1)
+        if len(kata) == 2 and kata[0].lower() in RANGKAIAN_NAMA:
+            rangkaian = kata[0].lower()
+            teks = kata[1].strip()
     bagian = teks.split(None, 2)
     tanggal = None
     if len(bagian) == 3 and re.fullmatch(
@@ -3213,12 +3455,15 @@ def do_tambahjadwal(tg, chat_id, arg):
                 "Moto g45\n"
                 "Sekali di tanggal tertentu: /tambahjadwal "
                 "2026-12-15 04:16 Moto g45\n"
+                "Pilih rangkaian: /tambahjadwal gas 04:16 "
+                "Moto g45 (masuk/gas/turu, tanpa itu = masuk)\n"
                 "Atau pencet tombol ➕ Tambah Jadwal, bot tanya "
                 "satu-satu.",
                 reply_markup=main_menu_keyboard())
             return
         jam, nama = bagian
-    ok, pesan = simpan_jadwal_baru(jam, nama, tanggal_teks=tanggal)
+    ok, pesan = simpan_jadwal_baru(jam, nama, tanggal_teks=tanggal,
+                                   rangkaian=rangkaian)
     tg.send_message(chat_id, pesan + ("\n\n" + format_jadwal()
                                       if ok else ""),
                     reply_markup=main_menu_keyboard())
@@ -3246,8 +3491,9 @@ def do_hapusjadwal(tg, chat_id, arg):
              if entri["tanggal"] else "%s tiap hari" % entri["jam"])
     tg.send_message(
         chat_id,
-        "🗑️ Jadwal dihapus: %s -> %s\n\n%s"
-        % (kapan, entri["nama"], format_jadwal()),
+        "🗑️ Jadwal dihapus: %s -> %s [rangkaian %s]\n\n%s"
+        % (kapan, entri["nama"], entri["rangkaian"],
+           format_jadwal()),
         reply_markup=main_menu_keyboard())
 
 
@@ -3316,8 +3562,7 @@ def tampilkan_pilihan_tanggal(tg, chat_id, offset=0):
 
 
 def do_tambah_jadwal_mulai(tg, chat_id):
-    """Tombol ➕ Tambah Jadwal: pilihan tanggal dulu, lalu jam,
-    lalu profil."""
+    """Tombol ➕ Tambah Jadwal: tanggal, jam, profil, rangkaian."""
     pending_tambah_jadwal[chat_id] = {"tahap": "tanggal",
                                       "offset": 0}
     tampilkan_pilihan_tanggal(tg, chat_id, 0)
@@ -3347,9 +3592,31 @@ def tampilkan_pilihan_profil_jadwal(tg, chat_id, jam,
         reply_markup={"inline_keyboard": rows})
 
 
+def tampilkan_pilihan_rangkaian_jadwal(tg, chat_id, jam, nama,
+                                       tanggal=None):
+    """Sesudah profil dipilih: tanya rangkaian masuk/gas/turu."""
+    try:
+        pastikan_file_langkah()
+    except OSError:
+        pass
+    pending_tambah_jadwal[chat_id] = {
+        "tahap": "rangkaian", "jam": jam, "nama": nama,
+        "tanggal": tanggal}
+    kapan = ("%s jam %s" % (tanggal, jam) if tanggal
+             else "Tiap hari jam %s" % jam)
+    tg.send_message(
+        chat_id,
+        "%s -> %s oke bro. Rangkaiannya yang mana? Pencet "
+        "masuk, gas, atau turu, atau ketik namanya."
+        % (kapan, nama),
+        reply_markup=pilihan_rangkaian_keyboard(
+            "jadwalrangkaian"))
+
+
 def selesaikan_tambah_jadwal(tg, chat_id, jam, nama_atau_id,
-                             pakai_id=False, tanggal=None):
-    """Tahap terakhir tambah jadwal: validasi profil + simpan."""
+                             pakai_id=False, tanggal=None,
+                             rangkaian=None):
+    """Profil dipilih -> tanya rangkaian; rangkaian terisi -> simpan."""
     pending_tambah_jadwal.pop(chat_id, None)
     nama = nama_atau_id
     if pakai_id:
@@ -3370,8 +3637,13 @@ def selesaikan_tambah_jadwal(tg, chat_id, jam, nama_atau_id,
                             reply_markup=main_menu_keyboard())
             return
         nama = str(profile.get("name"))
+    if rangkaian is None:
+        tampilkan_pilihan_rangkaian_jadwal(tg, chat_id, jam,
+                                           nama, tanggal)
+        return
     ok, pesan = simpan_jadwal_baru(jam, nama,
-                                   tanggal_teks=tanggal)
+                                   tanggal_teks=tanggal,
+                                   rangkaian=rangkaian)
     tg.send_message(chat_id, pesan + ("\n\n" + format_jadwal()
                                       if ok else ""),
                     reply_markup=main_menu_keyboard())
@@ -3444,6 +3716,22 @@ def handle_pending_tambah_jadwal(tg, chat_id, text):
                                  teks,
                                  tanggal=pending.get("tanggal"))
         return True
+    if pending.get("tahap") == "rangkaian":
+        # User ketik nama rangkaian sendiri: masuk/gas/turu.
+        rangkaian = normalisasi_rangkaian(teks)
+        if rangkaian is None or not teks:
+            tg.send_message(
+                chat_id,
+                "Rangkaiannya salah bro, pencet masuk, gas, "
+                "atau turu, atau ketik namanya. "
+                "Batal: ketik batal.",
+                reply_markup=pilihan_rangkaian_keyboard(
+                    "jadwalrangkaian"))
+            return True
+        selesaikan_tambah_jadwal(
+            tg, chat_id, pending.get("jam"), pending.get("nama"),
+            tanggal=pending.get("tanggal"), rangkaian=rangkaian)
+        return True
     pending_tambah_jadwal.pop(chat_id, None)
     return False
 
@@ -3459,20 +3747,27 @@ def do_jadwal_toggle(tg, chat_id):
     do_jadwal_set(tg, chat_id, not jadwal_aktif())
 
 
-def jalankan_jadwal(tg, owner_id, jam, nama_profil):
+def jalankan_jadwal(tg, owner_id, jam, nama_profil,
+                    nama_rangkaian=RANGKAIAN_DEFAULT):
     """Satu jadwal: ganti profil, cek aktif, baru rangkaian.
 
+    Rangkaian yang jalan sesuai pilihan jadwal itu
+    (masuk/gas/turu; jadwal lama tanpa pilihan = masuk).
     Gagal di tahap mana pun = lapor ke owner, rangkaian TIDAK
     dilanjutkan. Screenshot bukti dikirim _do_rangkaian_isi.
     """
+    nama_rangkaian = (normalisasi_rangkaian(nama_rangkaian)
+                      or RANGKAIAN_DEFAULT)
     if not aksi_lock.acquire(blocking=False):
-        tg.send_message(owner_id, "🕐 Jadwal %s %s dilewati bro, "
-                        "rangkaian/manual lain lagi jalan."
-                        % (jam, nama_profil))
+        tg.send_message(owner_id, "🕐 Jadwal %s %s [rangkaian "
+                        "%s] dilewati bro, rangkaian/manual "
+                        "lain lagi jalan."
+                        % (jam, nama_profil, nama_rangkaian))
         return False
     try:
-        tg.send_message(owner_id, "🕐 Jadwal %s: ganti ke %s..."
-                        % (jam, nama_profil))
+        tg.send_message(owner_id, "🕐 Jadwal %s: ganti ke %s "
+                        "[rangkaian %s]..."
+                        % (jam, nama_profil, nama_rangkaian))
         try:
             state = load_state()
             profile, problem = find_profile(state["profiles"],
@@ -3498,8 +3793,10 @@ def jalankan_jadwal(tg, owner_id, jam, nama_profil):
                             "dilanjutkan." % (jam, exc))
             return False
         tg.send_message(owner_id, "👤 Profil %s aktif, rangkaian "
-                        "jalan..." % profile.get("name"))
-        _do_rangkaian_isi(tg, owner_id)
+                        "%s jalan..."
+                        % (profile.get("name"), nama_rangkaian))
+        _do_rangkaian_isi(tg, owner_id,
+                          nama_rangkaian=nama_rangkaian)
         return True
     finally:
         aksi_lock.release()
@@ -3515,9 +3812,11 @@ def cek_jadwal_sekali(tg, owner_id, sekarang=None, path=None,
     di tanggal itu saja; yang sudah lewat atau sudah jalan
     dipindah ke log-jadwal.txt (tanggal jam profil hasil)
     dan dihapus dari daftar aktif, jadi tidak nyangkut di
-    /jadwal. Kunci anti dobel tanggal+jam+nama, jadi jadwal
-    tambahan yang sama persis dengan bawaan pun cuma jalan
-    sekali di menit itu.
+    /jadwal. Kunci anti dobel tanggal+jam+nama+rangkaian
+    (rangkaian masuk pakai kunci lama), jadi jadwal tambahan
+    yang sama persis dengan bawaan pun cuma jalan sekali di
+    menit itu, sedangkan rangkaian berbeda di jam/profil sama
+    tetap masing-masing jalan.
     """
     sekarang = sekarang or datetime.datetime.now()
     # Yang sudah lewat dibersihkan dulu, walau jadwal lagi
@@ -3531,7 +3830,8 @@ def cek_jadwal_sekali(tg, owner_id, sekarang=None, path=None,
     jam_ini = sekarang.strftime("%H:%M")
     hari_ini = sekarang.strftime("%Y-%m-%d")
     jalan = []
-    for tanggal, jam, nama in jadwal_valid(path=user_path):
+    for tanggal, jam, nama, rangkaian in \
+            jadwal_valid(path=user_path):
         if jam != jam_ini:
             continue
         if tanggal is not None and tanggal != hari_ini:
@@ -3539,27 +3839,33 @@ def cek_jadwal_sekali(tg, owner_id, sekarang=None, path=None,
         kunci = "%s %s|%s" % (hari_ini, jam, nama)
         if tanggal is not None:
             kunci += "|sekali"
+        if rangkaian != RANGKAIAN_DEFAULT:
+            kunci += "|" + rangkaian
         if kunci in state["terakhir"]:
             # Sudah jalan menit ini (anti dobel). Kalau entri
             # bertanggalnya masih nyangkut, pindah ke log.
             pindah_jadwal_ke_log(tanggal, jam, nama, "sudah jalan",
-                                 path=user_path, log_path=log_path)
+                                 path=user_path, log_path=log_path,
+                                 rangkaian=rangkaian)
             continue
         state["terakhir"].append(kunci)
         save_jadwal_state(state, path)  # catat DULU sebelum jalan
         try:
-            berhasil = jalankan_jadwal(tg, owner_id, jam, nama)
+            berhasil = jalankan_jadwal(tg, owner_id, jam, nama,
+                                       nama_rangkaian=rangkaian)
         except Exception:
             pindah_jadwal_ke_log(tanggal, jam, nama,
                                  "gagal/dilewati", path=user_path,
-                                 log_path=log_path)
+                                 log_path=log_path,
+                                 rangkaian=rangkaian)
             raise
         # Jadwal sekali yang barusan jalan langsung pindah ke
         # log, tidak nunggu lewat. Harian tetap di daftar.
         pindah_jadwal_ke_log(
             tanggal, jam, nama,
             "jalan" if berhasil else "gagal/dilewati",
-            path=user_path, log_path=log_path)
+            path=user_path, log_path=log_path,
+            rangkaian=rangkaian)
         jalan.append(kunci)
     return jalan
 
@@ -3781,6 +4087,44 @@ def handle_callback(tg, callback, before_restart=None):
             % ("Tiap hari" if tanggal is None
                else "Tanggal " + tanggal))
         return
+    if data.startswith("rangkaian:") or \
+            data.startswith("jadwalrangkaian:"):
+        # Pilihan masuk/gas/turu: jalan manual, atau tahap
+        # terakhir tambah jadwal.
+        if chat_id is None:
+            if callback_id:
+                tg.answer_callback_query(callback_id,
+                                         "Pilihan tidak dikenal.")
+            return
+        pilihan = normalisasi_rangkaian(data.split(":", 1)[1])
+        if pilihan is None or not data.split(":", 1)[1].strip():
+            tg.answer_callback_query(
+                callback_id, "Rangkaian tidak dikenal.")
+            return
+        if data.startswith("jadwalrangkaian:"):
+            pending = pending_tambah_jadwal.get(chat_id) or {}
+            if pending.get("tahap") != "rangkaian" or \
+                    not pending.get("jam"):
+                tg.answer_callback_query(
+                    callback_id,
+                    "Mulai lagi dari ➕ Tambah Jadwal.")
+                tg.send_message(
+                    chat_id,
+                    "Proses tambah jadwalnya sudah lewat bro, "
+                    "pencet ➕ Tambah Jadwal lagi.",
+                    reply_markup=main_menu_keyboard())
+                return
+            tg.answer_callback_query(
+                callback_id, "Rangkaian %s dipilih..." % pilihan)
+            selesaikan_tambah_jadwal(
+                tg, chat_id, pending["jam"], pending.get("nama"),
+                tanggal=pending.get("tanggal"),
+                rangkaian=pilihan)
+            return
+        tg.answer_callback_query(
+            callback_id, "▶️ Rangkaian %s..." % pilihan)
+        do_rangkaian(tg, chat_id, nama_rangkaian=pilihan)
+        return
     if data.startswith("jadwalprofil:"):
         # Tombol pilihan profil di proses ➕ Tambah Jadwal.
         if chat_id is None:
@@ -3825,6 +4169,12 @@ def handle_callback(tg, callback, before_restart=None):
         if data == "aksi:tambahjadwal":
             tg.answer_callback_query(callback_id, "➕ Tambah Jadwal...")
             do_tambah_jadwal_mulai(tg, chat_id)
+            return
+        if data == "aksi:batalrangkaian":
+            pending_tambah_jadwal.pop(chat_id, None)
+            tg.answer_callback_query(callback_id, "Dibatalkan.")
+            tg.send_message(chat_id, "Oke bro, dibatalkan.",
+                            reply_markup=main_menu_keyboard())
             return
         if data == "aksi:bataljadwal":
             pending_tambah_jadwal.pop(chat_id, None)
@@ -4085,8 +4435,13 @@ def handle_command(tg, chat_id, text, before_restart=None):
         do_tandai(tg, chat_id)
         return
     if cmd == "rangkaian":
-        # /rangkaian -> jalanin langkah.txt berurutan.
-        do_rangkaian(tg, chat_id)
+        # /rangkaian -> tanya masuk/gas/turu dulu.
+        # /rangkaian gas -> langsung jalan rangkaian gas.
+        pilihan = arg.strip().lower()
+        if pilihan:
+            do_rangkaian(tg, chat_id, nama_rangkaian=pilihan)
+        else:
+            do_rangkaian(tg, chat_id)
         return
     if cmd == "jadwal":
         do_jadwal(tg, chat_id)
