@@ -1,0 +1,3194 @@
+#!/usr/bin/env python3
+# Bot Telegram TERPISAH khusus RANGKAIAN + JADWAL untuk Siluman v2.28.
+# Bot kontrol Siluman versi khusus rangkaian: menu sederhana bersimbol,
+# tetap bisa dikontrol manual, jadwal jalan sendiri pas jamnya.
+# Jalan di HP user lewat Termux (Python stdlib saja, polling getUpdates).
+# Siluman v2.28 TIDAK diubah. Bot meniru persis alur tap nama di aplikasi:
+#   assign profil -> force-stop Worxspace -> pm clear -> jeda 1 detik ->
+#   izinkan lagi semua izin Worxspace (pm clear me-reset izin) ->
+#   copy bendel shared_prefs nama tujuan -> chown uid Worxspace ->
+#   chmod -R 771 -> chcon context folder data Worxspace -> restorecon ->
+#   sleep 2. Bendel kosong: pm clear saja, login manual bersih.
+# Semua root lewat su --mount-master (fallback su -mm).
+#
+# Token TIDAK ada di file ini. User mengisi config.json sendiri di HP
+# (lihat config.json.example). Bot hanya menerima perintah dari owner_id.
+# Update jarak jauh: owner kirim dokumen bot.py caption /update, atau
+# pencet tombol 🔄 Update Online (/updateonline) buat download bot.py
+# dari update_url di config.json (mis. raw GitHub punya sendiri).
+# Bot validasi, backup bot.py.bak, ganti atomik, lalu restart sendiri.
+#
+# PETA FILE (buat belajar / edit sendiri), urut dari atas ke bawah:
+#   1. config + titik tombol  <- bagian yang paling sering diedit
+#   2. offset + delay         <- ingatan pesan + lama tunggu screenshot
+#   3. telegram               <- kirim pesan/foto/tombol ke Telegram
+#   4. root                   <- jalanin perintah root di HP (su)
+#   5. siluman                <- baca profil + ganti profil + pencet layar
+#   6. perintah               <- arti tiap perintah /start /ganti dst
+#   7. update bot             <- terima bot.py baru lewat Telegram
+#   8. menu + aksi + loop     <- teks menu, aksi tombol, putaran utama bot
+#   9. ocr                    <- bot baca tulisan di layar (tesseract)
+#        perintah /ocr, /ocr <kata>, /ocr tunggu <kata>, tombol
+#        OCR Baca Layar. Cari kata "def ocr" / "tunggu_tulisan".
+#  10. struktur               <- bot baca daftar tombol dari sistem
+#        perintah /struktur, /struktur <kata>, /pencet <nama>,
+#        tombol Struktur Layar. Cari kata "def baca_struktur".
+#  11. tap titik              <- /tap x y pencet titik bebas
+#        buat tombol tanpa tulisan. Cari kata "def do_tap".
+#  12. tandai layar           <- /tandai screenshot ditandai nomor
+#        balas nomornya, bot pencet titik nomor itu.
+#        Cari kata "def do_tandai".
+#  13. rangkaian              <- /rangkaian pencet tombol berurutan
+#        langkahnya kamu edit sendiri di LANGKAH_RANGKAIAN
+#        dekat TITIK TOMBOL. Cari kata "LANGKAH_RANGKAIAN".
+#  14. jadwal                 <- JADWAL jam + nama profil, thread
+#        penjaga jam cek tiap 20 detik. Cari kata JADWAL.
+#  15. update online          <- tombol 🔄 Update Online, download
+#        bot.py dari update_url config.json. Cari updateonline.
+# Komentar diawali tanda #. Baris komentar tidak dijalankan Python,
+# jadi aman dibaca/ditambah. Hati-hati cuma sama baris tanpa #.
+
+import base64
+import datetime
+import io
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+import xml.etree.ElementTree as ET
+
+# Folder tempat bot.py ini berada. config.json, offset.json, dan
+# delay.json ada di
+# folder yang sama, jadi bot tetap jalan walau foldernya dipindah.
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+# config.json diisi user sendiri di HP: bot_token + owner_id.
+# Token tidak pernah ditulis di file ini dan tidak pernah dicetak.
+CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
+# Offset getUpdates persisten: tanpa ini, sesudah restart karena /update
+# bot memproses pesan update yang sama berulang-ulang (loop).
+OFFSET_PATH = os.path.join(BASE_DIR, "offset.json")
+# Lama tunggu sebelum screenshot (perintah /delay). Pilihan user
+# disimpan di delay.json supaya tetap kepakai habis bot restart.
+DELAY_PATH = os.path.join(BASE_DIR, "delay.json")
+# Status jadwal nyala/mati + jadwal terakhir yang sudah jalan,
+# disimpan persisten biar habis restart tidak jalan dobel.
+JADWAL_PATH = os.path.join(BASE_DIR, "jadwal.json")
+
+# Nama paket aplikasi. Ini alamat tetapnya, jangan diganti.
+SILUMAN_PKG = "com.siluman.moto"
+WORXSPACE_PKG = "com.gamatechno.worxspace"
+STORE_PATH = "/data/data/com.siluman.moto/files/app_profiles.json"
+LOGINS_DIR = "/data/data/com.siluman.moto/files/logins"
+XSP_PATH = "/data/data/com.siluman.moto/shared_prefs/siluman_config.xml"
+SDCARD_CONF = "/sdcard/siluman/assignment-com.gamatechno.worxspace.conf"
+DEST_PREFS = "/data/data/com.gamatechno.worxspace/shared_prefs"
+SHOT_PATH = "/data/local/tmp/siluman-bot-shot.png"
+# Screenshot khusus OCR: file sementara yang dibaca tesseract,
+# lalu dihapus lagi. Syarat OCR di Termux: pkg install tesseract.
+OCR_SHOT_PATH = "/data/local/tmp/siluman-bot-ocr.png"
+# File XML daftar elemen layar dari uiautomator dump (baca
+# struktur). File sementara, dihapus lagi sesudah dibaca.
+STRUKTUR_XML_PATH = "/data/local/tmp/siluman-bot-struktur.xml"
+# Daftar izin cadangan Worxspace. Normalnya bot membaca daftar izin
+# yang diminta Worxspace langsung dari HP (dumpsys package), jadi
+# daftar ini hanya dipakai kalau bacaan itu gagal/kosong.
+FALLBACK_PERMISSIONS = (
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.ACCESS_COARSE_LOCATION",
+    "android.permission.CAMERA",
+    "android.permission.RECORD_AUDIO",
+    "android.permission.POST_NOTIFICATIONS",
+    "android.permission.READ_MEDIA_IMAGES",
+    "android.permission.READ_MEDIA_VIDEO",
+    "android.permission.READ_MEDIA_AUDIO",
+    "android.permission.READ_EXTERNAL_STORAGE",
+    "android.permission.WRITE_EXTERNAL_STORAGE",
+)
+# Izin yang juga diset lewat appops. Kamera dan file itu izin
+# runtime + appops: pm grant saja kadang belum cukup, appops-nya
+# masih "ignore" jadi aplikasi tetap minta izin pas kamera/file
+# dibuka. Makanya dua-duanya diset allow. Nama appops lebih pendek
+# dari nama izin (tanpa awalan android.permission.).
+APPOPS_ALLOW = (
+    "CAMERA",
+    "RECORD_AUDIO",
+    "READ_EXTERNAL_STORAGE",
+    "WRITE_EXTERNAL_STORAGE",
+    "READ_MEDIA_IMAGES",
+    "READ_MEDIA_VIDEO",
+    "READ_MEDIA_AUDIO",
+    "ACCESS_FINE_LOCATION",
+    "ACCESS_COARSE_LOCATION",
+    "POST_NOTIFICATIONS",
+)
+# Appops khusus yang dicoba pakai --uid (izin pengelola semua file).
+# Ini usaha maksimal bot; Android kadang tetap menolaknya karena
+# izin khusus, yang gagal diabaikan saja.
+APPOPS_UID_ALLOW = (
+    "MANAGE_EXTERNAL_STORAGE",
+)
+# Izin khusus pengelola file. Ini BUKAN izin runtime biasa, tidak
+# bisa di-grant pakai pm grant, jadi pm grant-nya dilewati. Tapi
+# appops --uid-nya tetap dicoba otomatis (APPOPS_UID_ALLOW di
+# atas). Kalau Android tetap menolak, barulah harus diizinkan
+# manual sekali di Pengaturan.
+SPECIAL_PERMISSIONS = (
+    "android.permission.MANAGE_EXTERNAL_STORAGE",
+)
+# =====================================================================
+# TITIK TOMBOL DI LAYAR HP  <- INI YANG DIGANTI KALAU GANTI HP
+# =====================================================================
+# Angka X = posisi dari kiri layar, Y = posisi dari atas layar.
+# Titik ini persis buat HP yang sekarang. HP lain layarnya beda,
+# jadi tombolnya geser dan titiknya harus dicari ulang.
+#
+# Cara cari titik di HP baru:
+#   Pengaturan -> Opsi pengembang -> nyalakan "Lokasi penunjuk".
+#   Buka Worxspace, pencet tombolnya, angka X dan Y muncul di atas
+#   layar. Tulis angka itu menggantikan angka lama di bawah ini.
+#   Simpan file, kirim ke bot dengan caption /update. Selesai.
+#
+# --- 1. Tombol "Masuk" biru di layar login Worxspace (perintah /masuk)
+MASUK_X = 512
+MASUK_Y = 1251
+# Cadangan lama cara proporsional (persen ukuran layar). Sekarang
+# press_masuk() memakai titik persis MASUK_X/MASUK_Y di atas.
+# Dua angka ini cuma dipakai tap_coordinates(), jangan dihapus.
+MASUK_X_RATIO = 0.474
+MASUK_Y_RATIO = 0.579
+# --- 2. Tombol menu Presensi sesudah masuk (perintah /pres)
+PRES_X = 409
+PRES_Y = 414
+# --- 3. Tombol Absen di dalam layar presensi (perintah /absen)
+# Nama lamanya MASUKPRES, tombol di bot ditampilkan sebagai "Absen".
+MASUKPRES_X = 539
+MASUKPRES_Y = 604
+# --- 4. Tombol Laporan (perintah /laporan dan tombol Laporan
+# sesudah /masuk). Titik persis dari user, dari Lokasi penunjuk
+# di HP sekarang. Ganti HP = cari titik baru, ubah dua angka ini.
+# Catatan: Laporan dan Add Laporan itu dua tombol berbeda di
+# Worxspace, titiknya beda, jadi dipisah di bot juga.
+LAPORAN_X = 546
+LAPORAN_Y = 1842
+# --- 5. Tombol Add Laporan (perintah /addlaporan dan tombol
+# Add Laporan sesudah /masuk). Titik persis dari user.
+ADDLAPORAN_X = 545
+ADDLAPORAN_Y = 1852
+# --- 6. Tombol Cek Poin (perintah /cekpoin dan tombol Cek Poin
+# sesudah /masuk). Titik persis dari user, pola sama kayak Laporan.
+CEKPOIN_X = 647
+CEKPOIN_Y = 1918
+#
+# =====================================================================
+# LANGKAH RANGKAIAN  <- INI YANG KAMU EDIT SENDIRI
+# =====================================================================
+# Perintah /rangkaian (atau tombol [Rangkaian] di Kontrol
+# Aplikasi) menjalankan daftar ini berurutan: bot buka Worxspace,
+# tunggu tombol langkah pertama muncul di struktur layar (maks
+# 30 detik, dicek tiap 2 detik), pencet titik tengahnya, lanjut
+# langkah berikutnya, sampai habis lalu kirim screenshot.
+# Tombol tidak muncul-muncul = rangkaian berhenti di situ,
+# bot lapor jujur + kirim screenshot, langkah sisanya tidak jalan.
+#
+# Cara edit:
+#   - Nama tombol tulis PERSIS seperti yang muncul di /struktur.
+#     Cek dulu pakai /struktur di layar yang dimaksud, salin
+#     tulisannya ke sini. Huruf besar/kecil tidak masalah.
+#   - Satu langkah = satu baris, nama di dalam tanda kutip,
+#     diakhiri koma. Contoh di bawah ini cuma contoh:
+LANGKAH_RANGKAIAN = [
+    "Masuk",
+    "Presence",
+]
+#   - Tambah langkah: tambah baris baru di dalam kurung siku,
+#     contoh:    "Laporan Kinerja",
+#   - Hapus langkah: hapus barisnya. Urutan baris = urutan pencet.
+#   - Selesai edit: simpan file, kirim ke bot sebagai dokumen
+#     caption /update, lalu kirim /rangkaian buat menjalankan.
+# Hati-hati: tanda kutip dan koma jangan sampai hilang, nanti
+# bot gagal jalan. Nama tombol yang salah tulis = tidak ketemu
+# di struktur, rangkaian berhenti di langkah itu.
+# =====================================================================
+# JADWAL OTOMATIS  <- INI YANG KAMU EDIT SENDIRI
+# =====================================================================
+# Tiap baris: ("jam", "nama profil"). Pas jamnya tiba (jam HP),
+# bot ganti ke profil itu, cek profil aktifnya benar, lalu jalanin
+# LANGKAH_RANGKAIAN di atas dan kirim screenshot bukti ke owner.
+# Contoh 3 baris di bawah ini CUMA CONTOH, ganti jam + namanya.
+# Nama profil tulis persis seperti di Siluman / perintah /profil.
+# Boleh lebih dari 3 baris: tambah baris, pola sama, koma di akhir.
+# Hapus baris = jadwal itu hilang. Simpan, kirim caption /update.
+# Jadwal bisa dimatikan sementara pakai /jadwalmati (daftarnya
+# tetap ada), dinyalakan lagi /jadwalnyala. Lihat daftar: /jadwal.
+JADWAL = [
+    ("05:30", "Moto g45"),
+    ("06:00", "Redmi Note 7"),
+    ("06:30", "Irwan"),
+]
+# =====================================================================
+#
+# ---------------------------------------------------------------------
+# CARA TAMBAH TOMBOL BARU (pola 3 langkah, contoh generik)
+# Tombol Laporan di atas sudah diterapkan pakai pola ini, jadi bisa
+# dilihat contoh nyatanya: LAPORAN_X/Y, press_laporan(), /laporan.
+# Buat tombol lain sesudahnya, polanya selalu sama:
+#
+# Langkah 1 - tambah titiknya di blok ini (angka contoh, ganti asli):
+#   TOMBOLBARU_X = 123
+#   TOMBOLBARU_Y = 456
+#
+# Langkah 2 - tambah fungsi pencetnya dekat press_presensi()
+#             (cari tulisan "def press_presensi" di file ini):
+#   def press_tombolbaru():
+#       tap_screen(TOMBOLBARU_X, TOMBOLBARU_Y)
+#       return TOMBOLBARU_X, TOMBOLBARU_Y
+#
+# Langkah 3 - tambah perintahnya di handle_command()
+#             (cari tulisan 'if cmd == "pres"'), plus baris menunya
+#             di teks MENU:
+#   if cmd == "tombolbaru":
+#       do_tombolbaru(tg, chat_id)
+#       return
+#
+# Aksi do_* polanya: kabari -> pencet -> tunggu selama delay
+# pilihan /delay (bawaan 10 detik) biar layar selesai loading
+# -> screenshot -> tombol Back.
+# Contoh nyatanya do_laporan() di file ini. Simpan, kirim caption
+# /update, lalu tes perintah barunya.
+# =====================================================================
+
+# Kunci supaya ganti profil tidak jalan dua sekaligus.
+switch_lock = threading.Lock()
+# Kunci aksi besar (rangkaian manual/jadwal + ganti profil):
+# cuma satu yang boleh jalan, biar jadwal tidak tabrakan manual.
+aksi_lock = threading.Lock()
+# Daftar profil terakhir yang ditampilkan per chat, untuk balas angka.
+last_choices = {}
+# Daftar tanda terakhir per chat dari /tandai, untuk balas nomor.
+# Isinya daftar elemen bernomor; balas angka saja = pencet nomor itu.
+last_tandai = {}
+
+
+# ---------------------------------------------------------------- config
+# Baca config.json (token + owner_id). Salah isi = bot berhenti
+# dengan pesan jelas, bukan jalan setengah-setengah.
+
+# Bot rangkaian ini OWNER-ONLY: cuma owner_id di config.json yang
+# dilayani. Daftar tambahan sengaja kosong, dan allowed_ids di
+# config lama pun diabaikan (lihat load_config), biar tidak ada
+# orang lain yang ikut menjalankan rangkaian/jadwal.
+DEFAULT_ALLOWED_IDS = ()
+
+
+def is_controller(sender, owner_id, allowed_ids=None):
+    """True kalau pengirim owner atau controller tambahan."""
+    if sender is None:
+        return False
+    if allowed_ids is None:
+        allowed_ids = DEFAULT_ALLOWED_IDS
+    return sender == owner_id or sender in allowed_ids
+
+
+def load_config(path=CONFIG_PATH):
+    if not os.path.exists(path):
+        raise SystemExit(
+            "config.json belum ada. Salin config.json.example jadi "
+            "config.json, lalu isi token bot + owner ID kamu sendiri.")
+    with open(path, "r", encoding="utf-8") as fh:
+        cfg = json.load(fh)
+    token = str(cfg.get("bot_token", "")).strip()
+    owner = cfg.get("owner_id", 0)
+    if not token or "ISI" in token or ":" not in token:
+        raise SystemExit("bot_token di config.json belum diisi dengan benar.")
+    try:
+        owner = int(owner)
+    except (TypeError, ValueError):
+        owner = 0
+    if owner <= 0:
+        raise SystemExit("owner_id di config.json belum diisi dengan benar.")
+    # Owner-only: allowed_ids dari config lama sengaja diabaikan.
+    allowed_ids = ()
+    # Link bot.py terbaru buat tombol 🔄 Update Online, diisi user
+    # sendiri (mis. raw GitHub). Kosong = fitur belum diatur.
+    update_url = str(cfg.get("update_url") or "").strip()
+    return {"bot_token": token, "owner_id": owner,
+            "allowed_ids": allowed_ids, "update_url": update_url}
+
+
+# ----------------------------------------------------------------- offset
+# Offset = nomor pesan Telegram terakhir yang sudah diproses.
+# Disimpan di offset.json supaya habis restart bot tidak mengulang
+# pesan lama (dulu ini bikin balasan /update berulang-ulang).
+
+def load_offset(path=OFFSET_PATH):
+    """Offset getUpdates tersimpan, atau None kalau belum ada/rusak."""
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            offset = int(json.load(fh)["offset"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return offset if offset > 0 else None
+
+
+def save_offset(offset, path=OFFSET_PATH):
+    """Simpan offset atomik (tulis .tmp + fsync + os.replace)."""
+    tmp_path = path + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8") as fh:
+        json.dump({"offset": int(offset)}, fh)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp_path, path)
+
+
+# ------------------------------------------------------------------ delay
+# Lama tunggu sebelum screenshot sesudah aksi (ganti/buka/masuk/
+# pres/absen/laporan/addlaporan/cekpoin). User atur lewat /delay, pilihannya
+# disimpan di delay.json di folder bot, dibaca lagi tiap bot start.
+# Back tetap tunggu 3 detik dan jeda buka Worxspace sebelum tap
+# Masuk tetap 5 detik; dua jeda itu tidak ikut pilihan /delay.
+
+DELAY_CHOICES = (5, 10, 15, 20)  # pilihan detik yang boleh dipilih
+DEFAULT_DELAY = 10               # bawaan kalau belum pernah diatur
+
+
+def load_delay(path=DELAY_PATH):
+    """Lama tunggu tersimpan, atau bawaan 10 kalau belum ada/rusak."""
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            delay = int(json.load(fh)["delay"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return DEFAULT_DELAY
+    return delay if delay in DELAY_CHOICES else DEFAULT_DELAY
+
+
+def save_delay(delay, path=DELAY_PATH):
+    """Simpan lama tunggu atomik (tulis .tmp + fsync + os.replace)."""
+    tmp_path = path + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8") as fh:
+        json.dump({"delay": int(delay)}, fh)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp_path, path)
+
+
+# Nilai yang sedang dipakai. Diisi dari delay.json saat bot start.
+screenshot_delay = load_delay()
+
+
+def get_screenshot_delay():
+    """Lama tunggu screenshot yang sedang dipakai (detik)."""
+    return screenshot_delay if screenshot_delay in DELAY_CHOICES \
+        else DEFAULT_DELAY
+
+
+def set_screenshot_delay(delay, path=DELAY_PATH):
+    """Ganti lama tunggu + simpan. Nilai di luar pilihan ditolak."""
+    global screenshot_delay
+    try:
+        delay = int(delay)
+    except (TypeError, ValueError):
+        return None
+    if delay not in DELAY_CHOICES:
+        return None
+    save_delay(delay, path)
+    screenshot_delay = delay
+    return delay
+
+
+def parse_delay_callback(data):
+    """callback_data 'delay:15' -> 15, selain itu / tidak valid None."""
+    data = str(data or "")
+    if not data.startswith("delay:"):
+        return None
+    try:
+        delay = int(data[6:])
+    except ValueError:
+        return None
+    return delay if delay in DELAY_CHOICES else None
+
+
+def delay_menu_keyboard(current=None):
+    """Tombol pilihan lama tunggu: [5] [10] / [15] [20] detik."""
+    if current is None:
+        current = get_screenshot_delay()
+    rows = []
+    for pair in ((5, 10), (15, 20)):
+        row = []
+        for delay in pair:
+            label = "%d detik" % delay
+            if delay == current:
+                label = "\u2713 " + label
+            row.append({"text": label,
+                        "callback_data": "delay:%d" % delay})
+        rows.append(row)
+    return {"inline_keyboard": rows}
+
+
+def drop_backlog(tg, offset_path=OFFSET_PATH):
+    """Start pertama tanpa offset: lewati update lama yang menumpuk.
+
+    Ambil update terakhir (offset=-1), konfirmasi semuanya dengan
+    offset sesudahnya, simpan, dan kembalikan offset itu. Antrean
+    kosong: kembalikan None (poll berikutnya tanpa offset, update
+    pertama yang masuk akan menyimpan offset-nya).
+    """
+    updates = tg.call("getUpdates", {"offset": -1, "timeout": 0},
+                      timeout=45) or []
+    if not updates:
+        return None
+    offset = max(u["update_id"] for u in updates) + 1
+    tg.call("getUpdates", {"offset": offset, "timeout": 0}, timeout=45)
+    save_offset(offset, offset_path)
+    return offset
+
+
+# ---------------------------------------------------------------- telegram
+# Urusan kirim-kirim ke Telegram: pesan, foto, tombol inline.
+# Token hanya dipakai di dalam kelas ini, tidak pernah dicetak.
+
+class Telegram:
+    def __init__(self, token):
+        self._token = token
+        self.base = "https://api.telegram.org/bot" + token
+
+    def download_file(self, file_id, max_bytes):
+        """Unduh dokumen Telegram. Token tidak pernah dicetak/dikembalikan."""
+        info = self.call("getFile", {"file_id": file_id})
+        file_path = (info or {}).get("file_path") or ""
+        if not file_path:
+            raise RuntimeError("file_path dari Telegram kosong")
+        url = ("https://api.telegram.org/file/bot" + self._token
+               + "/" + file_path)
+        req = urllib.request.Request(url)
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            data = resp.read(max_bytes + 1)
+        return data
+
+    def call(self, method, params=None, timeout=40):
+        data = urllib.parse.urlencode(params or {}).encode("utf-8")
+        req = urllib.request.Request(self.base + "/" + method, data=data)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        if not payload.get("ok"):
+            raise RuntimeError("Telegram %s gagal: %s"
+                               % (method, payload.get("description", "?")))
+        return payload.get("result")
+
+    def send_message(self, chat_id, text, reply_markup=None):
+        params = {"chat_id": chat_id, "text": text}
+        if reply_markup is not None:
+            params["reply_markup"] = json.dumps(reply_markup)
+        return self.call("sendMessage", params)
+
+    def answer_callback_query(self, callback_id, text=None):
+        params = {"callback_query_id": callback_id}
+        if text:
+            params["text"] = text
+        return self.call("answerCallbackQuery", params)
+
+    def send_photo(self, chat_id, photo_bytes, caption):
+        boundary = "----silumanbot" + uuid.uuid4().hex
+        parts = []
+        for name, value in (("chat_id", str(chat_id)), ("caption", caption)):
+            parts.append(("--" + boundary + "\r\n"
+                          'Content-Disposition: form-data; name="%s"\r\n\r\n'
+                          "%s\r\n" % (name, value)).encode("utf-8"))
+        parts.append(("--" + boundary + "\r\n"
+                      'Content-Disposition: form-data; name="photo"; '
+                      'filename="screenshot.png"\r\n'
+                      "Content-Type: image/png\r\n\r\n").encode("utf-8"))
+        parts.append(photo_bytes)
+        parts.append(("\r\n--" + boundary + "--\r\n").encode("utf-8"))
+        body = b"".join(parts)
+        req = urllib.request.Request(
+            self.base + "/sendPhoto", data=body,
+            headers={"Content-Type":
+                     "multipart/form-data; boundary=" + boundary})
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        if not payload.get("ok"):
+            raise RuntimeError("sendPhoto gagal: %s"
+                               % payload.get("description", "?"))
+        return payload.get("result")
+
+
+# ---------------------------------------------------------------- root
+# Jalanin perintah sebagai root di HP. Semua lewat su --mount-master
+# supaya sama seperti MT Manager; kalau HP menolak opsi itu,
+# otomatis coba su -mm.
+
+_ROOT_REJECTED = ("unknown option", "invalid option", "unrecognized",
+                  "usage:", "mount-master", "bad option")
+
+
+def _run_su_once(form, cmd, timeout):
+    try:
+        proc = subprocess.run(["su", form, "-c", cmd],
+                              stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, timeout=timeout)
+        return (proc.returncode,
+                proc.stdout.decode("utf-8", "replace"),
+                proc.stderr.decode("utf-8", "replace"))
+    except FileNotFoundError:
+        return -1, "", "perintah su tidak ditemukan (HP belum root?)"
+    except subprocess.TimeoutExpired:
+        return -1, "", "perintah root kehabisan waktu"
+
+
+def run_su(cmd, timeout=60):
+    """Root ruang utama seperti MT Manager / Siluman v2.28."""
+    rc, out, err = _run_su_once("--mount-master", cmd, timeout)
+    if rc != 0 and any(s in err.lower() for s in _ROOT_REJECTED):
+        rc, out, err = _run_su_once("-mm", cmd, timeout)
+    return rc, out, err
+
+
+def shell_quote(value):
+    return "'" + str(value).replace("'", "'\\''") + "'"
+
+
+def write_file_root(path, text, chmod=None, chown_uid=None):
+    """Tulis file via root (base64), tanpa mengubah isi selain yang diminta."""
+    b64 = base64.b64encode(text.encode("utf-8")).decode("ascii")
+    cmd = "mkdir -p %s && printf %%s %s | base64 -d > %s" % (
+        shell_quote(os.path.dirname(path)), shell_quote(b64),
+        shell_quote(path))
+    if chown_uid:
+        cmd += " && chown %d %s" % (chown_uid, shell_quote(path))
+    if chmod:
+        cmd += " && chmod %s %s" % (chmod, shell_quote(path))
+    cmd += " && restorecon %s 2>/dev/null; true" % shell_quote(path)
+    rc, _out, err = run_su(cmd)
+    if rc != 0:
+        raise RuntimeError("gagal menulis %s (rc=%d) %s"
+                           % (path, rc, err.strip()[:200]))
+
+
+def read_file_root(path):
+    rc, out, err = run_su("cat %s" % shell_quote(path))
+    if rc != 0:
+        raise RuntimeError("gagal membaca %s (rc=%d) %s"
+                           % (path, rc, err.strip()[:200]))
+    return out
+
+
+def package_uid(pkg):
+    rc, out, _err = run_su(
+        "dumpsys package %s | grep 'userId=' | head -n 1" % pkg)
+    match = re.search(r"userId=([0-9]+)", out or "")
+    uid = int(match.group(1)) if match else -1
+    return uid if uid > 10000 else -1
+
+
+# ---------------------------------------------------------------- siluman
+# Baca daftar profil Siluman, ganti profil aktif, copy bendel login,
+# buka Worxspace, pencet tombol di layar, ambil screenshot.
+# Aplikasi Siluman-nya sendiri tidak diubah sama sekali.
+
+def load_state():
+    """Baca app_profiles.json Siluman (format asli v2.28)."""
+    state = json.loads(read_file_root(STORE_PATH))
+    if state.get("version") != 1 or not state.get("profiles"):
+        raise RuntimeError("format data Siluman tidak dikenal")
+    state.setdefault("assignments", {})
+    state.setdefault("globalProperties", {})
+    return state
+
+
+def resolved_content(state, pkg=WORXSPACE_PKG):
+    """Sama seperti ProfileStore.resolveConfig di Siluman v2.28."""
+    profile_id = state.get("assignments", {}).get(pkg)
+    profile = next((p for p in state["profiles"]
+                    if p.get("id") == profile_id), None)
+    if profile is None:
+        return None
+    content = str(profile.get("content", "")).strip()
+    globals_ = state.get("globalProperties") or {}
+    if globals_:
+        content += "\n\n# Global runtime options\n"
+        for key, value in globals_.items():
+            content += "%s=%s\n" % (key, value)
+    return content
+
+
+def update_assignment(state, pkg, profile_id):
+    """Set profil aktif; profil lain tidak disentuh."""
+    new_state = json.loads(json.dumps(state))
+    new_state.setdefault("assignments", {})[pkg] = profile_id
+    return new_state
+
+
+def build_xsp_xml(existing_text, pkg, content, profile_id, time_ms):
+    """Cermin XSharedPreferences siluman_config.xml, seperti writeMirrors."""
+    if existing_text and existing_text.strip():
+        try:
+            root = ET.fromstring(existing_text)
+        except ET.ParseError:
+            root = ET.Element("map")
+    else:
+        root = ET.Element("map")
+    updates = {
+        "cfg_" + pkg: ("string", content, None),
+        "profile_" + pkg: ("string", profile_id, None),
+        "time_" + pkg: ("long", None, str(time_ms)),
+    }
+    for child in list(root):
+        if child.get("name") in updates:
+            root.remove(child)
+    for name, (tag, text, value) in updates.items():
+        el = ET.SubElement(root, tag, {"name": name})
+        if value is not None:
+            el.set("value", value)
+        else:
+            el.text = text
+    body = ET.tostring(root, encoding="unicode")
+    return "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n" \
+        + body + "\n"
+
+
+def assign_profile(state, profile):
+    """Set profil aktif + cermin, persis assignProfile/writeMirrors v2.28."""
+    new_state = update_assignment(state, WORXSPACE_PKG, profile["id"])
+    siluman_uid = package_uid(SILUMAN_PKG)
+    write_file_root(STORE_PATH,
+                    json.dumps(new_state, indent=2, ensure_ascii=False),
+                    chmod="600",
+                    chown_uid=siluman_uid if siluman_uid > 0 else None)
+    content = resolved_content(new_state)
+    if content is None:
+        raise RuntimeError("profil tujuan tidak ditemukan di data Siluman")
+    try:
+        existing_xsp = read_file_root(XSP_PATH)
+    except RuntimeError:
+        existing_xsp = ""
+    xsp_xml = build_xsp_xml(existing_xsp, WORXSPACE_PKG, content,
+                            profile["id"], int(time.time() * 1000))
+    write_file_root(XSP_PATH, xsp_xml, chmod="644",
+                    chown_uid=siluman_uid if siluman_uid > 0 else None)
+    write_file_root(SDCARD_CONF, content, chmod="644")
+    run_su("am broadcast -a com.siluman.moto.ACTION_CONFIG_CHANGED "
+           ">/dev/null 2>&1; true")
+    return new_state
+
+
+def bundle_source(profile_id):
+    """Sumber bendel seperti loginBundleSource v2.28. Hanya dibaca.
+
+    Kembalikan (path, legacy, jumlah_file) atau (None, False, 0) bila
+    bendel kosong.
+    """
+    bundle = "%s/%s/shared_prefs" % (LOGINS_DIR, profile_id)
+    rc, out, _err = run_su(
+        "find %s -type f 2>/dev/null | wc -l" % shell_quote(bundle))
+    count = int(out.strip()) if rc == 0 and out.strip().isdigit() else 0
+    if count > 0:
+        return bundle, False, count
+    legacy_dir = "%s/%s" % (LOGINS_DIR, profile_id)
+    rc, out, _err = run_su(
+        "find %s -maxdepth 1 -type f ! -name shared_prefs 2>/dev/null "
+        "| wc -l" % shell_quote(legacy_dir))
+    count = int(out.strip()) if rc == 0 and out.strip().isdigit() else 0
+    if count > 0:
+        return legacy_dir, True, count
+    return None, False, 0
+
+
+def build_copy_script(source, legacy, worxspace_uid):
+    """Script copy bendel persis doSwitch v2.28."""
+    lines = ["mkdir -p " + DEST_PREFS,
+             "cp -r %s/. %s/" % (shell_quote(source), DEST_PREFS)]
+    if legacy:
+        lines.append("rm -rf " + DEST_PREFS + "/shared_prefs")
+    lines.append("chown -R %d %s" % (worxspace_uid, DEST_PREFS))
+    lines.append("chmod -R 771 " + DEST_PREFS)
+    lines.append("CTX=$(ls -Zd /data/data/%s | awk '{print $1}')"
+                 % WORXSPACE_PKG)
+    lines.append('chcon -R "$CTX" ' + DEST_PREFS)
+    lines.append("restorecon -R " + DEST_PREFS)
+    lines.append("sleep 2")
+    return "\n".join(lines) + "\n"
+
+
+# --- Izin aplikasi Worxspace ---------------------------------------
+# Kenapa ini perlu: ganti profil memakai "pm clear" (hapus data
+# Worxspace). Selain login, pm clear juga me-reset izin runtime
+# seperti aplikasi baru diinstall, jadi tiap Worxspace dibuka dia
+# minta izin lagi: GPS, kamera, file, dan lain-lain. Kamera dan
+# file itu izin runtime + appops, pm clear me-reset dua-duanya.
+# Biar tidak nanya terus, bot mengizinkan lagi semua izin yang
+# diminta Worxspace sesudah pm clear DAN tiap mau membuka
+# Worxspace (/buka dan /masuk), pakai pm grant + appops allow.
+# Ini hanya izin aplikasi, lokasi GPS-nya sendiri tidak disentuh.
+def parse_requested_permissions(text):
+    """Ambil daftar izin dari bagian "requested permissions" dumpsys.
+
+    Keluaran `dumpsys package` bentuknya kurang lebih:
+        requested permissions:
+          android.permission.INTERNET
+          android.permission.ACCESS_FINE_LOCATION
+        install permissions:
+          ...
+    Jadi ambil baris-baris di bawah judul itu sampai judul bagian
+    berikutnya. Kembalikan daftar nama izin tanpa duplikat.
+    """
+    permissions = []
+    in_section = False
+    section_indent = 0
+    for line in (text or "").splitlines():
+        stripped = line.strip()
+        indent = len(line) - len(line.lstrip())
+        if stripped == "requested permissions:":
+            in_section = True
+            section_indent = indent
+            continue
+        if not in_section:
+            continue
+        if stripped.endswith(":") and indent <= section_indent:
+            break  # sudah masuk bagian berikutnya, berhenti
+        # Nama izin bentuknya kata.kata.kata, mis.
+        # android.permission.ACCESS_FINE_LOCATION. Baris lain
+        # (mis. ada tanda ": granted=...") bukan nama izin murni.
+        if re.fullmatch(r"[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+", stripped):
+            if stripped not in permissions:
+                permissions.append(stripped)
+    return permissions
+
+
+def grant_all_permissions():
+    """Izinkan semua izin Worxspace. Tidak pernah menggagalkan switch.
+
+    Baca daftar izin yang diminta Worxspace dari dumpsys package,
+    lalu `pm grant` satu-satu lewat root yang sama, dilanjut
+    `appops set ... allow` buat izin yang sering nyangkut
+    (kamera, file, lokasi, mikrofon, notifikasi). Sebagian izin
+    memang tidak bisa di-grant begini (izin signature, atau izin
+    normal yang sudah otomatis aktif): yang gagal diabaikan saja.
+    Izin khusus pengelola file (MANAGE_EXTERNAL_STORAGE) pm
+    grant-nya dilewati, tapi appops --uid-nya tetap dicoba.
+    Daftar dari dumpsys digabung FALLBACK_PERMISSIONS biar tidak
+    ada izin file/kamera/lokasi yang kelewat. Kembalikan daftar
+    izin yang dicoba diberikan. Fungsi ini tidak pernah melempar
+    error keluar, jadi aman dipanggil sebelum aksi apa pun.
+    """
+    permissions = []
+    try:
+        rc, out, _err = run_su("dumpsys package " + WORXSPACE_PKG)
+        if rc == 0:
+            permissions = parse_requested_permissions(out)
+    except Exception:
+        permissions = []
+    for perm in FALLBACK_PERMISSIONS:
+        if perm not in permissions:
+            permissions.append(perm)
+    # Izin khusus (pengelola file) tidak bisa di-grant begini,
+    # lewati saja biar tidak buang waktu.
+    permissions = [perm for perm in permissions
+                   if perm not in SPECIAL_PERMISSIONS]
+    for permission in permissions:
+        try:
+            run_su("pm grant %s %s" % (WORXSPACE_PKG, permission))
+        except Exception:
+            pass  # izin ini gagal, lanjut izin berikutnya
+    # pm grant saja kadang belum cukup buat kamera/file: appops-nya
+    # masih "ignore". Set allow satu-satu, yang gagal diabaikan.
+    for op in APPOPS_ALLOW:
+        try:
+            run_su("appops set %s %s allow" % (WORXSPACE_PKG, op))
+        except Exception:
+            pass  # appops ini gagal, lanjut berikutnya
+    # Usaha terakhir buat izin semua file: appops pakai --uid.
+    # Sering ditolak Android (izin khusus), gagal = abaikan.
+    for op in APPOPS_UID_ALLOW:
+        try:
+            run_su("appops set --uid %s %s allow"
+                   % (WORXSPACE_PKG, op))
+        except Exception:
+            pass
+    return permissions
+
+
+def switch_profile(profile):
+    """Alur ganti profil v2.28. Kembalikan (bendel_kosong, jumlah_file)."""
+    state = load_state()
+    source, legacy, count = bundle_source(profile["id"])
+    worxspace_uid = -1
+    if source is not None:
+        worxspace_uid = package_uid(WORXSPACE_PKG)
+        if worxspace_uid <= 10000:
+            raise RuntimeError("uid Worxspace tidak terbaca, berhenti "
+                               "sebelum data disentuh")
+    assign_profile(state, profile)
+    run_su("am force-stop " + WORXSPACE_PKG)
+    rc, _out, err = run_su("pm clear " + WORXSPACE_PKG)
+    if rc != 0:
+        raise RuntimeError("hapus data Worxspace gagal (rc=%d) %s"
+                           % (rc, err.strip()[:200]))
+    time.sleep(1)
+    # pm clear barusan me-reset izin Worxspace, izinkan lagi semuanya
+    # sekarang (sebelum bendel dicopy dan sebelum Worxspace dibuka),
+    # supaya tidak minta izin GPS lagi tiap ganti profil. Bendel
+    # kosong pun tetap diizinkan. Gagal grant tidak menggagalkan
+    # ganti profil, lihat grant_all_permissions().
+    grant_all_permissions()
+    if source is None:
+        return True, 0
+    script = build_copy_script(source, legacy, worxspace_uid)
+    rc, _out, err = run_su(script, timeout=120)
+    if rc != 0:
+        raise RuntimeError("copy bendel gagal (rc=%d) %s"
+                           % (rc, err.strip()[:200]))
+    return False, count
+
+
+def worxspace_sudah_di_depan():
+    """True kalau Worxspace sudah jadi aplikasi foreground.
+
+    Baca mCurrentFocus/mFocusedApp dari dumpsys window, cadangan
+    topResumedActivity dari dumpsys activity. Gagal baca = False,
+    nanti dibuka biasa.
+    """
+    pola = (
+        r"(?:mCurrentFocus|mFocusedApp|topResumedActivity|"
+        r"ResumedActivity)[^\n]*?([A-Za-z0-9_.]+)/")
+    for perintah in ("dumpsys window windows",
+                     "dumpsys activity activities"):
+        try:
+            rc, out, _err = run_su(perintah)
+        except Exception:
+            continue
+        if rc != 0:
+            continue
+        ketemu = re.search(pola, out or "")
+        if ketemu:
+            return ketemu.group(1) == WORXSPACE_PKG
+    return False
+
+
+# Buka aplikasi Worxspace ke layar depan. Penting sebelum pencet
+# tombol: kalau layar depan masih Telegram, tap-nya kena Telegram.
+# Kalau Worxspace SUDAH di depan, jangan dibuka ulang: monkey
+# launcher dulu bikin Worxspace nutup terus buka lagi tiap
+# rangkaian jalan. Sekarang dicek dulu, sudah di depan langsung
+# lanjut langkah. Belum di depan: am start activity utama
+# dengan flag NEW_TASK|REORDER_TO_FRONT (0x10200000), jadi
+# task lama dibawa ke depan, bukan bikin instance baru.
+def open_worxspace():
+    # Izin langsung diizinkan semua OTOMATIS tiap bot membuka
+    # Worxspace, user tidak perlu pencet apa-apa. Ini jalur
+    # tunggal pembuka aplikasi, jadi tidak ada aksi yang kelewat.
+    grant_all_permissions()
+    if worxspace_sudah_di_depan():
+        return False  # sudah di depan, tidak dibuka ulang
+    rc, _out, err = run_su(
+        "am start -n %s/%s.MainActivity -f 0x10200000"
+        % (WORXSPACE_PKG, WORXSPACE_PKG))
+    if rc != 0:
+        raise RuntimeError("gagal membuka Worxspace (rc=%d) %s"
+                           % (rc, err.strip()[:200]))
+    return True
+
+
+def parse_wm_size(text):
+    """Parse keluaran `wm size`. Kembalikan (lebar, tinggi) atau None.
+
+    Format Android:
+        Physical size: 1080x2400
+        Override size: 720x1600   (hanya kalau resolusi diubah)
+    Override yang dipakai input tap, jadi itu yang diutamakan.
+    """
+    found = {}
+    for label, width, height in re.findall(
+            r"(Physical|Override) size:\s*(\d+)x(\d+)", text or ""):
+        found[label] = (int(width), int(height))
+    size = found.get("Override") or found.get("Physical")
+    if not size or size[0] <= 0 or size[1] <= 0:
+        return None
+    return size
+
+
+def tap_coordinates(width, height, x_ratio=MASUK_X_RATIO,
+                    y_ratio=MASUK_Y_RATIO):
+    """Koordinat tap proporsional dari ukuran layar."""
+    return (int(round(width * x_ratio)), int(round(height * y_ratio)))
+
+
+def screen_size():
+    rc, out, err = run_su("wm size")
+    size = parse_wm_size(out) if rc == 0 else None
+    if size is None:
+        raise RuntimeError("ukuran layar tidak terbaca (rc=%d) %s"
+                           % (rc, (err or out or "").strip()[:200]))
+    return size
+
+
+
+# --- Bangunkan layar -------------------------------------------------
+# Layar mati = tap tidak kena tombol dan screenshot hasilnya hitam.
+# Jadi sebelum aksi yang butuh layar, bot cek dulu layarnya nyala
+# atau mati. Kalau mati, bot nyalakan (keyevent 224 = tombol power
+# bangun) lalu geser ke atas buat buka kunci. Geser ini hanya
+# berhasil kalau kunci layar TANPA PIN/pola/sidik jari; kalau pakai
+# PIN, layar tetap terkunci dan aksi sesudahnya bisa gagal.
+# Gagal bangunkan layar tidak menggagalkan aksi, cuma dicatat di log
+# Termux, aksinya tetap dicoba jalan seperti biasa.
+def screen_is_awake(text):
+    """Baca keluaran dumpsys power/display. True nyala, False mati,
+    None kalau tidak ketahuan dari teksnya."""
+    text = text or ""
+    if "mWakefulness=Awake" in text or "Display Power: state=ON" in text:
+        return True
+    if ("mWakefulness=Asleep" in text or "mWakefulness=Dozing" in text
+            or "Display Power: state=OFF" in text):
+        return False
+    return None
+
+
+def wake_screen():
+    """Nyalakan layar + geser buka kunci kalau layar lagi mati.
+
+    Kembalikan True kalau layar dibangunkan, False kalau sudah nyala
+    atau gagal. Tidak pernah melempar error.
+    """
+    try:
+        awake = None
+        rc, out, _err = run_su("dumpsys power")
+        if rc == 0:
+            awake = screen_is_awake(out)
+        if awake is None:
+            rc, out, _err = run_su("dumpsys display")
+            if rc == 0:
+                awake = screen_is_awake(out)
+        if awake:
+            return False  # sudah nyala, tidak usah diapa-apakan
+        # Layar mati (atau tidak ketahuan): pencet tombol bangun.
+        # Keyevent 224 di layar yang sudah nyala tidak berpengaruh,
+        # jadi aman dicoba walau keadaan layar tidak ketahuan.
+        run_su("input keyevent 224")
+        if awake is None:
+            print("Keadaan layar tidak ketahuan, cuma kirim "
+                  "keyevent bangun tanpa geser.", flush=True)
+            return False
+        time.sleep(1)
+        # Geser dari tengah-bawah ke tengah-atas buat buka kunci
+        # (tanpa PIN/pola). Ukuran layar dari wm size, kalau gagal
+        # pakai koordinat umum HP 1080-an.
+        try:
+            width, height = screen_size()
+        except Exception:
+            width, height = 1080, 2160
+        x = width // 2
+        run_su("input swipe %d %d %d %d 300"
+               % (x, int(height * 0.85), x, int(height * 0.35)))
+        time.sleep(1)
+        print("Layar dibangunkan + digeser buka kunci.", flush=True)
+        return True
+    except Exception as exc:  # bangun layar gagal, aksi tetap jalan
+        print("Bangunkan layar gagal: %s" % exc, flush=True)
+        return False
+
+# Pencet layar di titik (x, y). Semua fungsi press_ di bawah
+# ujung-ujungnya memanggil ini. Tambah tombol baru = copy pola
+# press_presensi(), ganti nama + titiknya.
+def tap_screen(x, y):
+    rc, _out, err = run_su("input tap %d %d" % (x, y))
+    if rc != 0:
+        raise RuntimeError("tap layar gagal (rc=%d) %s"
+                           % (rc, err.strip()[:200]))
+
+
+def press_masuk():
+    """Pencet tombol Masuk di layar login Worxspace.
+
+    Kembalikan (x, y, lebar, tinggi). Tidak menyentuh kredensial/login,
+    hanya satu tap di posisi tombolnya.
+    """
+    width, height = screen_size()
+    x, y = MASUK_X, MASUK_Y
+    tap_screen(x, y)
+    return x, y, width, height
+
+
+# Pola fungsi pencet tombol: tap titiknya, kembalikan titiknya
+# buat ditulis di caption screenshot.
+def press_presensi():
+    """Pencet tombol menu presensi sesudah masuk. Kembalikan (x, y)."""
+    tap_screen(PRES_X, PRES_Y)
+    return PRES_X, PRES_Y
+
+
+def press_masukpres():
+    """Pencet tombol Absen di layar presensi. Kembalikan (x, y)."""
+    tap_screen(MASUKPRES_X, MASUKPRES_Y)
+    return MASUKPRES_X, MASUKPRES_Y
+
+
+def press_laporan():
+    """Pencet tombol Laporan. Kembalikan (x, y)."""
+    tap_screen(LAPORAN_X, LAPORAN_Y)
+    return LAPORAN_X, LAPORAN_Y
+
+
+def press_addlaporan():
+    """Pencet tombol Add Laporan. Kembalikan (x, y)."""
+    tap_screen(ADDLAPORAN_X, ADDLAPORAN_Y)
+    return ADDLAPORAN_X, ADDLAPORAN_Y
+
+
+def press_cekpoin():
+    """Pencet tombol Cek Poin. Kembalikan (x, y)."""
+    tap_screen(CEKPOIN_X, CEKPOIN_Y)
+    return CEKPOIN_X, CEKPOIN_Y
+
+
+# Back tidak pakai titik layar, tapi tombol Back Android (keyevent 4).
+def press_back():
+    """Tekan tombol Back Android lewat root."""
+    rc, _out, err = run_su("input keyevent 4")
+    if rc != 0:
+        raise RuntimeError("tombol Back gagal (rc=%d) %s"
+                           % (rc, err.strip()[:200]))
+
+
+# Foto layar HP sekarang, hasilnya dikirim ke Telegram sebagai bukti.
+def screenshot_bytes():
+    rc, _out, err = run_su(
+        "screencap -p %s && chmod 644 %s"
+        % (shell_quote(SHOT_PATH), shell_quote(SHOT_PATH)))
+    if rc != 0:
+        raise RuntimeError("screenshot gagal (rc=%d) %s"
+                           % (rc, err.strip()[:200]))
+    try:
+        with open(SHOT_PATH, "rb") as fh:
+            data = fh.read()
+    finally:
+        run_su("rm -f " + shell_quote(SHOT_PATH))
+    if not data:
+        raise RuntimeError("screenshot kosong (layar terkunci?)")
+    return data
+
+
+# --- OCR: bot baca tulisan di layar ---------------------------------
+# OCR = screenshot layar, gambarnya dibaca tesseract jadi teks.
+# Gratis dan lokal: gambar tidak dikirim ke server mana pun, cuma
+# hasil teksnya yang dibalas ke Telegram. Syarat di Termux:
+#   pkg install tesseract
+# Polanya sama dengan contoh belajar-ocr/ocr.py yang sudah terbukti
+# jalan di HP: bahasa ind+eng kalau ada, kalau tidak eng, kalau
+# tidak ada juga pakai bawaan tesseract.
+class OcrError(RuntimeError):
+    """OCR gagal (tesseract belum ada / gagal baca / screenshot gagal)."""
+
+
+def bahasa_tesseract():
+    """Pilih bahasa bacaan: ind+eng kalau ada, kalau tidak eng."""
+    hasil = subprocess.run(["tesseract", "--list-langs"],
+                           capture_output=True, text=True)
+    daftar = hasil.stdout.split()
+    if "ind" in daftar and "eng" in daftar:
+        return "ind+eng"
+    if "eng" in daftar:
+        return "eng"
+    return None  # pakai bawaan tesseract
+
+
+# Mode baca tesseract (--psm = cara tesseract membagi gambar jadi
+# potongan tulisan). Satu mode saja sering kelewatan tulisan tombol
+# yang berdiri sendiri, contoh tombol "Masuk": mode bawaan mengira
+# gambar itu halaman penuh, jadi tulisan kecil yang sendirian bisa
+# dianggap bukan tulisan. Makanya dibaca 3 cara lalu hasilnya
+# digabung: bawaan (halaman biasa), --psm 6 (satu blok tulisan
+# rapat), --psm 11 (tulisan menyebar, cocok buat label tombol).
+# Baris yang sama dari beberapa mode cuma diambil sekali.
+OCR_MODE_PSM = (None, 6, 11)
+
+
+def ocr_teks_dari_gambar(path_gambar):
+    """Baca tulisan dari file gambar pakai tesseract. Kembalikan teks.
+
+    Dibaca beberapa mode --psm (lihat OCR_MODE_PSM) lalu digabung,
+    supaya tulisan tombol yang kelewatan di satu mode ketangkap di
+    mode lain. Satu mode gagal tidak apa-apa asal ada yang berhasil;
+    semua gagal = lempar OcrError dengan alasan jujur.
+    """
+    if shutil.which("tesseract") is None:
+        raise OcrError(
+            "Tesseract belum terinstall di Termux. Install dulu:\n"
+            "pkg install tesseract\n"
+            "lalu kirim /ocr lagi.")
+    bahasa = bahasa_tesseract()
+    baris_unik = []
+    sudah = set()
+    error_terakhir = None
+    for psm in OCR_MODE_PSM:
+        perintah = ["tesseract", path_gambar, "stdout"]
+        if bahasa:
+            perintah += ["-l", bahasa]
+        if psm is not None:
+            perintah += ["--psm", str(psm)]
+        hasil = subprocess.run(perintah, capture_output=True, text=True)
+        if hasil.returncode != 0:
+            error_terakhir = (hasil.stderr.strip()[:300]
+                              or "rc=%d" % hasil.returncode)
+            continue
+        for baris in hasil.stdout.splitlines():
+            bersih = baris.strip()
+            kunci = bersih.lower()
+            if bersih and kunci not in sudah:
+                sudah.add(kunci)
+                baris_unik.append(bersih)
+    if not baris_unik and error_terakhir:
+        raise OcrError("Tesseract gagal membaca gambar: %s"
+                       % error_terakhir)
+    return "\n".join(baris_unik)
+
+
+def baca_tulisan_layar():
+    """Screenshot layar sekarang, baca tulisannya, kembalikan teks.
+
+    File screenshot sementaranya selalu dihapus sesudah dibaca.
+    """
+    rc, _out, err = run_su(
+        "screencap -p %s && chmod 644 %s"
+        % (shell_quote(OCR_SHOT_PATH), shell_quote(OCR_SHOT_PATH)))
+    if rc != 0:
+        raise OcrError("Screenshot buat OCR gagal (rc=%d) %s"
+                       % (rc, err.strip()[:200]))
+    try:
+        return ocr_teks_dari_gambar(OCR_SHOT_PATH)
+    finally:
+        run_su("rm -f " + shell_quote(OCR_SHOT_PATH))
+
+
+def _normal_tulisan(teks):
+    """Kecilkan huruf, buang tanda baca, rapikan spasi.
+
+    Contoh: "Masuk!" -> "masuk", "Ma-suk" -> "ma suk". Biar pencarian
+    tidak gagal cuma gara-gara tanda baca nempel di kata.
+    """
+    huruf = [ch.lower() if ch.isalnum() else " " for ch in (teks or "")]
+    return " ".join("".join(huruf).split())
+
+
+def _jarak_edit(a, b):
+    """Jarak edit (Levenshtein): berapa huruf beda antara a dan b.
+
+    "masuk" vs "masuk" = 0, "masuk" vs "masukk" = 1,
+    "masuk" vs "masuk" yang satu hurufnya kebaca lain = 1 juga.
+    """
+    if abs(len(a) - len(b)) > 1:
+        return 2  # sudah pasti lebih dari 1, tidak usah dihitung
+    baris = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        baru = [i]
+        for j, cb in enumerate(b, 1):
+            baru.append(min(baris[j] + 1, baru[j - 1] + 1,
+                            baris[j - 1] + (ca != cb)))
+        baris = baru
+    return baris[-1]
+
+
+def cari_baris_tulisan(teks, kata):
+    """Baris yang cocok dengan kata, pencarian dibuat lentur.
+
+    OCR tidak selalu baca persis: huruf besar/kecil bisa beda, tanda
+    baca bisa nempel, kata bisa nempel kata lain ("MasukSekarang")
+    atau kepisah ("Ma suk"), dan satu huruf bisa salah baca
+    ("Masulk"). Semua itu tetap dianggap ketemu. Hasil diurutkan
+    dari yang paling mirip: persis dulu, baru nempel/kepisah, baru
+    yang salah 1 huruf (khusus kata 4 huruf ke atas, kata pendek
+    terlalu gampang salah cocok).
+    """
+    kata_norm = _normal_tulisan(kata)
+    if not kata_norm:
+        return []
+    kata_rapat = kata_norm.replace(" ", "")
+    cocok = []  # (skor, urutan, baris) skor kecil = paling mirip
+    for urutan, baris in enumerate((teks or "").splitlines()):
+        bersih = baris.strip()
+        if not bersih:
+            continue
+        baris_norm = _normal_tulisan(bersih)
+        if kata_norm in baris_norm:
+            cocok.append((0, urutan, bersih))
+        elif kata_rapat in baris_norm.replace(" ", ""):
+            cocok.append((1, urutan, bersih))
+        elif len(kata_rapat) >= 4 and " " not in kata_norm and any(
+                _jarak_edit(kata_rapat, token) <= 1
+                for token in baris_norm.split()):
+            cocok.append((2, urutan, bersih))
+    cocok.sort()
+    return [baris for _skor, _urutan, baris in cocok]
+
+
+# Batas aman satu pesan Telegram itu 4096 huruf; teks OCR dipotong
+# di bawah itu supaya balasan tidak ditolak Telegram.
+OCR_MAKS_HURUF = 3500
+
+
+def potong_teks_ocr(teks, maks=OCR_MAKS_HURUF):
+    teks = (teks or "").strip()
+    if len(teks) <= maks:
+        return teks
+    return teks[:maks].rstrip() + "\n... (dipotong, teksnya kepanjangan)"
+
+
+def format_hasil_ocr(teks, kata=None):
+    """Susun balasan /ocr: ada kata = KETEMU/TIDAK, tanpa kata = teks."""
+    if kata:
+        baris = cari_baris_tulisan(teks, kata)
+        if baris:
+            isi = "\n".join("  " + b for b in baris)
+            return potong_teks_ocr(
+                'Kata "%s" KETEMU di layar, di baris:\n%s' % (kata, isi))
+        # Tidak ketemu: sertakan cuplikan yang terbaca, biar user
+        # bisa lihat sendiri kebacanya apa (mungkin beda tulisan).
+        cuplikan = potong_teks_ocr(teks, maks=1000)
+        if cuplikan:
+            return ('Kata "%s" TIDAK ketemu di layar.\n\n'
+                    "Yang terbaca kira-kira begini:\n%s\n\n"
+                    "Coba /ocr tanpa kata buat lihat semua tulisan "
+                    "yang terbaca." % (kata, cuplikan))
+        return ('Kata "%s" TIDAK ketemu di layar, dan tidak ada '
+                "tulisan terbaca sama sekali. Coba /ocr tanpa kata "
+                "buat memastikan layarnya kebaca." % kata)
+    bersih = potong_teks_ocr(teks)
+    return ("Tulisan yang terbaca di layar:\n\n" + bersih
+            if bersih else "Tidak ada tulisan terbaca di layar.")
+
+
+def tunggu_tulisan(kata, timeout=30, interval=2, baca=None,
+                   tidur=None, sekarang=None):
+    """Tunggu sampai kata muncul di layar. Kembalikan True/False.
+
+    Cara kerjanya: screenshot + OCR, cari katanya. Belum ketemu?
+    Tunggu `interval` detik, coba lagi, sampai `timeout` detik habis.
+    Ini pengganti nebak delay: bot lanjut pas tulisannya BENAR-BENAR
+    muncul, bukan sesudah sekian detik tebakan.
+
+    Belum dipakai mengubah urutan pencet yang sudah terbukti jalan;
+    sekarang dipakai perintah /ocr tunggu <kata>. Nanti bisa dipasang
+    sebelum pencet tombol, contoh:
+        if tunggu_tulisan("Presensi", timeout=30):
+            press_presensi()
+    """
+    baca = baca or baca_tulisan_layar
+    tidur = tidur or time.sleep
+    sekarang = sekarang or time.monotonic
+    batas = sekarang() + timeout
+    while True:
+        teks = baca()
+        if cari_baris_tulisan(teks, kata):
+            return True
+        sisa = batas - sekarang()
+        if sisa <= 0:
+            return False
+        tidur(min(interval, sisa))
+
+
+# --- Struktur: bot baca daftar tombol dari sistem -------------------
+# Ini cara paling canggih yang gratis: Android sendiri yang kasih
+# daftar isi layar (nama tombol + posisinya) lewat uiautomator dump.
+# Bot tidak nebak dari gambar kayak OCR, dan tidak perlu titik X Y
+# tetap: tombol geser atau ganti HP, titiknya ikut sendiri.
+# Sudah terbukti kebaca di Worxspace HP user, termasuk tombol Masuk
+# + titiknya (contoh belajar-struktur/struktur.py).
+# Perintahnya: /struktur, /struktur <kata>, /pencet <nama>.
+class StrukturError(RuntimeError):
+    """Baca struktur gagal (dump gagal / XML tidak terbaca)."""
+
+
+def titik_tengah_bounds(bounds):
+    """'[x1,y1][x2,y2]' -> (x_tengah, y_tengah) atau None.
+
+    Bounds itu kotak elemen di layar: pojok kiri-atas (x1,y1) dan
+    pojok kanan-bawah (x2,y2). Titik pencetnya tengah-tengah kotak.
+    """
+    angka = re.findall(r"-?\d+", bounds or "")
+    if len(angka) != 4:
+        return None
+    x1, y1, x2, y2 = (int(a) for a in angka)
+    return ((x1 + x2) // 2, (y1 + y2) // 2)
+
+
+def parse_struktur_xml(teks_xml):
+    """XML uiautomator -> daftar elemen yang ada tulisannya.
+
+    Tiap elemen: tulisan (text atau content-desc), bounds mentah,
+    tengah (titik pencet), bisa_dipencet, kelas. Elemen tanpa
+    tulisan dilewati, karena tidak bisa dicari pakai nama.
+    """
+    try:
+        akar = ET.fromstring(teks_xml)
+    except Exception as exc:
+        raise StrukturError("XML struktur tidak terbaca: %s" % exc)
+    elemen = []
+    for node in akar.iter("node"):
+        teks = (node.get("text") or "").strip()
+        desc = (node.get("content-desc") or "").strip()
+        tulisan = teks or desc
+        if not tulisan:
+            continue
+        bounds = node.get("bounds") or ""
+        elemen.append({
+            "tulisan": tulisan,
+            "teks": teks,
+            "desc": desc,
+            "bounds": bounds,
+            "tengah": titik_tengah_bounds(bounds),
+            "bisa_dipencet": node.get("clickable") == "true",
+            "kelas": (node.get("class") or "").split(".")[-1],
+        })
+    return elemen
+
+
+def baca_struktur():
+    """Minta daftar elemen layar ke Android. Kembalikan daftar elemen.
+
+    Polanya sama dengan belajar-struktur/struktur.py: uiautomator
+    dump via root ke file sementara, baca XML-nya, hapus filenya.
+    Gagal = lempar StrukturError dengan alasan jujur.
+    """
+    rc, _out, err = run_su(
+        "uiautomator dump %s && chmod 644 %s"
+        % (shell_quote(STRUKTUR_XML_PATH),
+           shell_quote(STRUKTUR_XML_PATH)))
+    if rc != 0:
+        raise StrukturError(
+            "Gagal ambil struktur layar (rc=%d) %s. Cek layar "
+            "nyala, tidak terkunci, izin root Termux aktif."
+            % (rc, err.strip()[:200]))
+    try:
+        with open(STRUKTUR_XML_PATH, "r", encoding="utf-8",
+                  errors="replace") as fh:
+            teks_xml = fh.read()
+    except OSError as exc:
+        raise StrukturError("File struktur tidak terbaca: %s" % exc)
+    finally:
+        run_su("rm -f " + shell_quote(STRUKTUR_XML_PATH))
+    if not teks_xml.strip():
+        raise StrukturError("Struktur layar kosong dari sistem.")
+    return parse_struktur_xml(teks_xml)
+
+
+def cari_elemen_struktur(elemen, kata):
+    """Elemen yang cocok dengan kata, paling cocok duluan.
+
+    Urutannya: tulisan persis sama dulu, baru yang mengandung kata
+    itu; di dalam kelompok yang sama, yang bisa dipencet duluan.
+    Huruf besar/kecil dan tanda baca diabaikan (pakai
+    _normal_tulisan yang sama dengan pencarian OCR).
+    """
+    kata_norm = _normal_tulisan(kata)
+    if not kata_norm:
+        return []
+    cocok = []
+    for urutan, e in enumerate(elemen or []):
+        tulisan_norm = _normal_tulisan(e.get("tulisan"))
+        if tulisan_norm == kata_norm:
+            skor = 0
+        elif kata_norm in tulisan_norm:
+            skor = 1
+        else:
+            continue
+        cocok.append((skor, 0 if e.get("bisa_dipencet") else 1,
+                      urutan, e))
+    cocok.sort(key=lambda item: item[:3])
+    return [e for _skor, _klik, _urutan, e in cocok]
+
+
+def _baris_elemen(e):
+    tengah = e.get("tengah")
+    posisi = "%d,%d" % tengah if tengah else "?"
+    pencet = "bisa dipencet" if e.get("bisa_dipencet") else "-"
+    return "- %s titik %s %s" % (e.get("tulisan"), posisi, pencet)
+
+
+def format_hasil_struktur(elemen, kata=None):
+    """Susun balasan /struktur: daftar, atau KETEMU/TIDAK + titik."""
+    if not elemen:
+        return ("Struktur layar KOSONG bro, tidak ada elemen "
+                "bertulisan. Aplikasinya mungkin menggambar layar "
+                "sendiri. Coba /ocr buat baca tulisannya.")
+    if kata:
+        ketemu = cari_elemen_struktur(elemen, kata)
+        if ketemu:
+            isi = "\n".join(_baris_elemen(e) for e in ketemu)
+            return potong_teks_ocr(
+                'Kata "%s" KETEMU di struktur layar:\n%s'
+                % (kata, isi))
+        cuplikan = potong_teks_ocr(
+            "\n".join(_baris_elemen(e) for e in elemen), maks=1000)
+        return ('Kata "%s" TIDAK ketemu di struktur layar.\n\n'
+                "Yang ada di layar kira-kira:\n%s\n\n"
+                "Coba /struktur tanpa kata buat lihat semua."
+                % (kata, cuplikan))
+    isi = "\n".join(_baris_elemen(e) for e in elemen)
+    return potong_teks_ocr(
+        "Tombol/tulisan di layar (%d):\n%s" % (len(elemen), isi))
+
+
+def pencet_nama(nama, elemen=None):
+    """Pencet elemen bernama itu. Kembalikan elemennya atau None.
+
+    Ini pencet pakai nama, bukan titik tetap: titiknya diambil dari
+    struktur layar saat itu juga. Tidak ketemu (atau ketemu tapi
+    tidak ada titiknya) = tidak pencet apa-apa, kembalikan None.
+    """
+    if elemen is None:
+        elemen = baca_struktur()
+    for e in cari_elemen_struktur(elemen, nama):
+        if e.get("tengah"):
+            tap_screen(e["tengah"][0], e["tengah"][1])
+            return e
+    return None
+
+
+# ---------------------------------------------------------------- perintah
+# Arti tiap perintah Telegram dan tombol inline. Fungsi kecil-kecil
+# di sini cuma memilah teks/tombol, aksinya ada di do_switch dkk
+# di bagian bawah file.
+
+def parse_command(text):
+    """Kembalikan (perintah, argumen). Perintah tanpa '/' dan tanpa @bot."""
+    text = (text or "").strip()
+    if not text.startswith("/"):
+        return None, ""
+    head, _sep, rest = text.partition(" ")
+    cmd = head[1:].split("@", 1)[0].lower()
+    return cmd, rest.strip()
+
+
+def find_profile(profiles, query):
+    """Cari profil dari nama/id, tidak peka huruf besar-kecil."""
+    q = (query or "").strip().lower()
+    if not q:
+        return None, "tulis namanya, contoh: /ganti Irwan"
+    for profile in profiles:
+        if q in (str(profile.get("name", "")).lower(),
+                 str(profile.get("id", "")).lower()):
+            return profile, None
+    partial = [p for p in profiles
+               if q in str(p.get("name", "")).lower()
+               or q in str(p.get("id", "")).lower()]
+    if len(partial) == 1:
+        return partial[0], None
+    if len(partial) > 1:
+        names = ", ".join(str(p.get("name")) for p in partial)
+        return None, "nama kurang jelas, cocok dengan: " + names
+    return None, "profil '%s' tidak ditemukan, cek /profil" % query.strip()
+
+
+def profile_choice_data(profiles, active_id, counts):
+    """Daftar bernomor + tombol inline. Kembalikan (teks, keyboard, ids)."""
+    lines = ["Pilih profil, pencet tombolnya atau balas angkanya:"]
+    rows = []
+    ids = []
+    for number, profile in enumerate(profiles, start=1):
+        profile_id = str(profile.get("id"))
+        name = str(profile.get("name"))
+        count = counts.get(profile_id, 0)
+        status = []
+        if profile_id == active_id:
+            status.append("aktif")
+        status.append("bendel %d file" % count if count else "bendel kosong")
+        label = "%d. %s (%s)" % (number, name, ", ".join(status))
+        lines.append(label)
+        rows.append([{"text": label,
+                      "callback_data": "ganti:" + profile_id}])
+        ids.append(profile_id)
+    return "\n".join(lines), {"inline_keyboard": rows}, ids
+
+
+def parse_number_choice(text):
+    """Angka saja (mis. '2') -> int, selain itu None."""
+    text = (text or "").strip()
+    if re.fullmatch(r"[0-9]+", text):
+        return int(text)
+    return None
+
+
+def resolve_number_choice(ids, number):
+    """Nomor pilihan -> id profil, atau None kalau di luar daftar."""
+    if number is None or number < 1 or number > len(ids or []):
+        return None
+    return ids[number - 1]
+
+
+def parse_callback_data(data):
+    """callback_data 'ganti:<id>' -> id profil, selain itu None."""
+    data = str(data or "")
+    if data.startswith("ganti:") and data[6:]:
+        return data[6:]
+    return None
+
+
+def parse_menu_callback(data):
+    """callback_data menu sesudah /masuk dan presensi.
+
+    Yang diterima: 'pres' (Presensi), 'laporan' (Laporan),
+    'addlaporan' (Add Laporan), 'cekpoin' (Cek Poin),
+    'masukpres' (Absen), 'back' (Back).
+    Selain itu None.
+    """
+    data = str(data or "")
+    return data if data in ("pres", "laporan", "addlaporan",
+                            "cekpoin", "masukpres", "back") else None
+
+
+def presensi_menu_keyboard():
+    """Tombol menu sesudah /masuk, disusun dua baris biar tidak sempit.
+
+    Baris 1: [Presensi] [Laporan] [Add Laporan]
+    Baris 2: [Cek Poin] [Back]
+    "text" adalah tulisan di tombol, "callback_data" kode yang
+    dikirim balik ke bot kalau tombolnya dipencet. Kode "laporan"
+    menjalankan do_laporan(), "addlaporan" do_addlaporan(),
+    "cekpoin" do_cekpoin(); semua ditangkap di handle_callback().
+    Tiap daftar [...] di dalam inline_keyboard adalah satu baris.
+    Catatan: menu ini sedang tidak dikirim sesudah /masuk atas
+    permintaan user (lihat komentar di alur /masuk); fungsinya
+    sengaja dipertahankan supaya gampang dihidupkan lagi.
+    """
+    return {"inline_keyboard": [
+        [
+            {"text": "Presensi", "callback_data": "pres"},
+            {"text": "Laporan", "callback_data": "laporan"},
+            {"text": "Add Laporan", "callback_data": "addlaporan"},
+        ],
+        [
+            {"text": "Cek Poin", "callback_data": "cekpoin"},
+            {"text": "Back", "callback_data": "back"},
+        ],
+    ]}
+
+
+def masukpres_menu_keyboard():
+    """Tombol [Masuk] [Back] yang ditawarkan sesudah presensi."""
+    return {"inline_keyboard": [[
+        {"text": "Absen", "callback_data": "masukpres"},
+        {"text": "Back", "callback_data": "back"},
+    ]]}
+
+
+def back_menu_keyboard():
+    """Tombol [Back] saja (tombol lama, tetap dipertahankan)."""
+    return {"inline_keyboard": [[
+        {"text": "Back", "callback_data": "back"},
+    ]]}
+
+
+# --- Menu utama / menu kontrol --------------------------------------
+# Tampilan bot sekarang dua tingkat:
+#   Menu utama: [Ganti Device] [Kontrol Aplikasi]
+#   Kontrol Aplikasi: hanya tombol kontrol aplikasi + Back Menu.
+#     Pilihan ganti device TIDAK ada di tampilan ini, dan sesudah
+#     aksi jalan menu kontrol tampil lagi, jadi tetap di mode
+#     kontrol sampai [Back Menu] dipencet.
+#   Ganti Device: daftar profil + [Back Menu].
+# Kode tombol (callback_data) diberi awalan jelas: "menu:..." buat
+# pindah tampilan, "aksi:..." buat menjalankan kontrol aplikasi.
+# Semua ditangkap di handle_callback().
+
+def reply_menu_keyboard():
+    """Tombol [Menu] kecil persisten di kiri bawah kolom chat.
+
+    Ini reply keyboard Telegram (nempel di bawah kolom ketik, bukan
+    di dalam pesan). Dipencet, Telegram mengirim teks "Menu" ke bot,
+    lalu bot menampilkan menu utama lagi. resize_keyboard bikin
+    tombolnya kecil, is_persistent bikin dia tidak hilang.
+    """
+    return {"keyboard": [[{"text": "Menu"}]],
+            "resize_keyboard": True,
+            "is_persistent": True}
+
+
+def main_menu_keyboard():
+    """Menu sederhana bersimbol, khusus rangkaian + jadwal."""
+    status = "Nyala" if jadwal_aktif() else "Mati"
+    return {"inline_keyboard": [
+        [{"text": "▶️ Jalan Rangkaian", "callback_data": "aksi:rangkaian"}],
+        [{"text": "🕐 Jadwal", "callback_data": "aksi:jadwal"},
+         {"text": "👤 Ganti Profil", "callback_data": "menu:ganti"}],
+        [{"text": "📸 Screenshot", "callback_data": "aksi:screenshot"}],
+        [{"text": "⏸️ Jadwal Mati/Nyala: " + status,
+          "callback_data": "aksi:jadwaltoggle"}],
+        [{"text": "🔄 Update Online",
+          "callback_data": "aksi:updateonline"}],
+    ]}
+
+
+def control_menu_keyboard():
+    """Sesudah aksi, menu sederhana yang sama tampil lagi."""
+    return main_menu_keyboard()
+
+
+# ------------------------------------------------------------ update bot
+# Terima file bot.py baru dari owner lewat Telegram (caption
+# /update), cek dulu filenya benar bot ini, backup versi lama jadi
+# bot.py.bak, ganti, lalu bot restart sendiri pakai versi baru.
+
+BOT_PATH = os.path.join(BASE_DIR, "bot.py")
+MAX_UPDATE_BYTES = 512 * 1024
+# Penanda bot ini: file update wajib mengandung semuanya, supaya file
+# Python lain yang tidak sengaja terkirim tidak menggantikan bot.
+UPDATE_MARKERS = ("Bot kontrol Siluman", "/profil", "/ganti",
+                  "com.gamatechno.worxspace", "owner_id")
+
+
+def validate_update(file_name, data):
+    """Validasi file bot.py baru. Kembalikan (ok, alasan).
+
+    Tidak mengubah apa pun di disk.
+    """
+    if os.path.basename(str(file_name or "")) != "bot.py":
+        return False, "nama file harus bot.py"
+    if not data:
+        return False, "file kosong"
+    if len(data) > MAX_UPDATE_BYTES:
+        return False, "file terlalu besar (%d byte, maks %d)" % (
+            len(data), MAX_UPDATE_BYTES)
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False, "isi file bukan teks UTF-8"
+    missing = [m for m in UPDATE_MARKERS if m not in text]
+    if missing:
+        return False, "penanda bot tidak lengkap, kurang: " + ", ".join(missing)
+    try:
+        compile(text, "bot.py", "exec")
+    except SyntaxError as exc:
+        return False, "kode Python rusak (baris %s: %s)" % (
+            exc.lineno, exc.msg)
+    return True, "ok"
+
+
+def apply_update(data, bot_path=BOT_PATH):
+    """Backup bot.py lama ke bot.py.bak, lalu ganti atomik."""
+    backup_path = bot_path + ".bak"
+    if os.path.exists(bot_path):
+        with open(bot_path, "rb") as fh:
+            old = fh.read()
+        with open(backup_path, "wb") as fh:
+            fh.write(old)
+    tmp_path = bot_path + ".new"
+    with open(tmp_path, "wb") as fh:
+        fh.write(data)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp_path, bot_path)
+
+
+def is_update_caption(caption):
+    cmd, _arg = parse_command(caption or "")
+    return cmd == "update"
+
+
+def handle_update_document(tg, chat_id, document, before_restart=None):
+    """Owner kirim dokumen bot.py caption /update -> ganti + restart.
+
+    Restart hanya setelah balasan sukses terkirim dan before_restart()
+    jalan (menyimpan offset, supaya pesan /update ini tidak diproses
+    lagi sesudah restart). Gagal validasi: tidak ada yang diganti.
+    """
+    file_name = document.get("file_name") or ""
+    file_size = document.get("file_size") or 0
+    if os.path.basename(str(file_name)) != "bot.py":
+        tg.send_message(chat_id, "Update gagal: nama file harus bot.py, "
+                                 "tidak ada yang diganti.")
+        return False
+    if file_size and file_size > MAX_UPDATE_BYTES:
+        tg.send_message(chat_id, "Update gagal: file terlalu besar, "
+                                 "tidak ada yang diganti.")
+        return False
+    data = tg.download_file(document["file_id"], MAX_UPDATE_BYTES)
+    ok, reason = validate_update(file_name, data)
+    if not ok:
+        tg.send_message(chat_id, "Update gagal: %s. "
+                                 "Tidak ada yang diganti." % reason)
+        return False
+    apply_update(data)
+    tg.send_message(chat_id, "Update bot.py berhasil (%d byte). "
+                             "Bot lama disimpan jadi bot.py.bak. "
+                             "Bot restart sekarang, kirim /start "
+                             "beberapa detik lagi." % len(data))
+    if before_restart is not None:
+        before_restart()
+    sys.stdout.flush()
+    os.execv(sys.executable, [sys.executable] + sys.argv)
+    return True  # tidak tercapai kalau execv berhasil
+
+
+# ------------------------------------------------------- update online
+# Tombol 🔄 Update Online / perintah /updateonline: bot download
+# bot.py terbaru dari update_url di config.json (link raw GitHub
+# punya user sendiri), validasi sama persis kayak /update file,
+# backup .bak, ganti atomik, restart. Gagal = tidak ada yang diganti.
+# JANGAN taruh token/config.json di GitHub, yang diupload bot.py saja.
+
+UPDATE_URL_CONTOH = "https://raw.githubusercontent.com/USER/REPO/main/bot.py"
+
+
+def load_update_url(path=CONFIG_PATH):
+    """Baca update_url dari config.json. Kosong/rusak -> "".
+
+    Dibaca tiap tombol dipencet, jadi habis edit config.json tidak
+    perlu restart bot dulu.
+    """
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            cfg = json.load(fh)
+    except (OSError, ValueError):
+        return ""
+    return str(cfg.get("update_url") or "").strip()
+
+
+def download_update_online(url):
+    """Download bot.py dari url HTTPS. Kembalikan bytes.
+
+    Lempar ValueError dengan alasan bahasa Indonesia kalau gagal.
+    Baca paling banyak MAX_UPDATE_BYTES+1 biar file raksasa tidak
+    menghabiskan memori HP.
+    """
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme != "https" or not parsed.netloc:
+        raise ValueError("update_url harus link https:// yang benar")
+    request = urllib.request.Request(
+        url, headers={"User-Agent": "bot-rangkaian-update"})
+    try:
+        with urllib.request.urlopen(request, timeout=30) as resp:
+            return resp.read(MAX_UPDATE_BYTES + 1)
+    except (urllib.error.URLError, OSError) as exc:
+        raise ValueError("download gagal: %s" % exc)
+
+
+def do_update_online(tg, chat_id, before_restart=None, url=None,
+                     downloader=None, bot_path=BOT_PATH,
+                     restart_func=None):
+    """Update satu tombol dari update_url. Owner-only (dicek pemanggil).
+
+    downloader/restart_func cuma buat tes lokal; pemakaian asli
+    download HTTPS + restart proses sendiri.
+    """
+    if url is None:
+        url = load_update_url()
+    if not url:
+        tg.send_message(
+            chat_id,
+            "🔄 Update Online belum diatur bro.\n\n"
+            "Isi update_url di config.json (edit via MT Manager), "
+            "contoh:\n"
+            '"update_url": "%s"\n\n'
+            "Itu link raw bot.py di GitHub kamu sendiri. "
+            "Jangan taruh token/config.json di GitHub, yang "
+            "diupload bot.py saja." % UPDATE_URL_CONTOH)
+        return False
+    tg.send_message(chat_id, "🔄 Lagi download bot.py terbaru...")
+    try:
+        data = (downloader or download_update_online)(url)
+    except Exception as exc:
+        tg.send_message(chat_id, "Update online gagal: %s. "
+                                 "Tidak ada yang diganti." % exc)
+        return False
+    ok, reason = validate_update("bot.py", data)
+    if not ok:
+        tg.send_message(chat_id, "Update online gagal: %s. "
+                                 "Tidak ada yang diganti." % reason)
+        return False
+    try:
+        with open(bot_path, "rb") as fh:
+            if fh.read() == data:
+                tg.send_message(chat_id, "Bot sudah versi yang sama "
+                                         "dengan online bro, tidak "
+                                         "perlu update.")
+                return False
+    except OSError:
+        pass
+    apply_update(data, bot_path=bot_path)
+    tg.send_message(chat_id, "🔄 Update online berhasil (%d byte). "
+                             "Bot lama disimpan jadi bot.py.bak. "
+                             "Bot restart sekarang, kirim /start "
+                             "beberapa detik lagi." % len(data))
+    if before_restart is not None:
+        before_restart()
+    sys.stdout.flush()
+    if restart_func is not None:
+        restart_func()
+    else:
+        os.execv(sys.executable, [sys.executable] + sys.argv)
+    return True  # tidak tercapai kalau execv berhasil
+
+
+# Teks menu /start. Tambah perintah baru? Tambah barisnya di sini
+# juga biar muncul di menu. Tulisan "Bot kontrol Siluman", /profil,
+# /ganti, com.gamatechno.worxspace, owner_id di file ini adalah
+# penanda validasi /update: jangan dihapus, nanti update ditolak.
+MENU = ("Bot rangkaian Siluman\n\n"
+        "▶️ Jalan Rangkaian = jalanin langkah sekarang.\n"
+        "🕐 Jadwal = lihat jadwal jam + profil.\n"
+        "👤 Ganti Profil = pilih profil manual.\n"
+        "📸 Screenshot = foto layar HP.\n"
+        "⏸️ Jadwal Mati/Nyala = matikan/nyalakan jadwal.\n"
+        "🔄 Update Online = download bot.py terbaru dari "
+        "update_url config.json (raw GitHub sendiri).\n\n"
+        "Perintah teks: /rangkaian /jadwal /jadwalmati "
+        "/jadwalnyala /profil /ganti /screenshot /struktur "
+        "/pencet /tap /tandai /ocr /delay /bantuan /update "
+        "/updateonline\n"
+        "Langkah diedit di LANGKAH_RANGKAIAN, jadwal diedit "
+        "di JADWAL, dua-duanya di bot.py. Bot ini owner-only.")
+
+BANTUAN = (
+    "Bantuan bot rangkaian Siluman\n\n"
+    "▶️ /rangkaian jalanin LANGKAH_RANGKAIAN sekarang: bot "
+    "buka Worxspace, tunggu tiap tombol muncul di struktur, "
+    "pencet pakai nama, kirim screenshot hasil.\n"
+    "🕐 /jadwal lihat daftar jadwal + status nyala/mati. "
+    "Pas jamnya, bot ganti profil sesuai JADWAL, cek profil "
+    "aktifnya benar, jalanin rangkaian, kirim screenshot "
+    "bukti ke owner. Gagal ganti profil = lapor, rangkaian "
+    "tidak dilanjutkan.\n"
+    "/jadwalmati matikan jadwal sementara, /jadwalnyala "
+    "nyalakan lagi. Statusnya tersimpan walau bot restart.\n"
+    "Edit jadwal: buka bot.py cari JADWAL, tiap baris "
+    "(\"05:30\", \"Moto g45\"), jam format 24 jam, nama profil "
+    "persis dari /profil. Boleh lebih dari 3 baris.\n"
+    "Edit langkah: cari LANGKAH_RANGKAIAN, satu baris satu "
+    "nama tombol persis dari /struktur.\n"
+    "👤 /ganti pilih profil manual, /profil lihat daftar. "
+    "📸 /screenshot foto layar. Perintah bantu lain tetap "
+    "ada: /struktur /pencet /tap /tandai /ocr /delay.\n"
+    "Bot ini owner-only. Update cara lama: owner kirim bot.py "
+    "caption /update. Cara gampang: pencet 🔄 Update Online "
+    "atau /updateonline, bot download bot.py dari update_url "
+    "di config.json (link raw GitHub kamu, contoh "
+    "https://raw.githubusercontent.com/USER/REPO/main/bot.py), "
+    "validasi, backup .bak, restart sendiri. Jangan taruh "
+    "token/config.json di GitHub.")
+
+# Keterangan singkat nempel di balasan /ocr.
+OCR_KETERANGAN = (
+    "\n\nOCR itu bot baca tulisan di layar bro. "
+    "Contoh: /ocr, /ocr Presensi, /ocr tunggu Presensi.")
+
+# Keterangan singkat nempel di balasan /struktur.
+STRUKTUR_KETERANGAN = (
+    "\n\nStruktur itu daftar tombol dari sistem bro, ada "
+    "titiknya. Contoh: /struktur, /struktur Masuk, "
+    "/pencet Masuk.")
+
+# --- Aksi-aksi yang dijalankan perintah/tombol -----------------------
+# Polanya sama: kabari lagi jalan -> pencet/ganti -> tunggu delay
+# -> kirim screenshot hasil -> tawarkan tombol berikutnya.
+def show_main_menu(tg, chat_id):
+    """Menu utama + tombol [Menu] persisten di kiri bawah chat.
+
+    Reply keyboard dan inline keyboard tidak bisa nempel di pesan
+    yang sama, jadi dikirim dua pesan: teks menu bawa tombol Menu
+    persisten, pesan berikutnya bawa pilihan Ganti Device /
+    Kontrol Aplikasi.
+    """
+    tg.send_message(chat_id, MENU, reply_markup=reply_menu_keyboard())
+    tg.send_message(chat_id, "Pilih tombolnya bro:",
+                    reply_markup=main_menu_keyboard())
+
+
+def show_control_menu(tg, chat_id):
+    """Menu Kontrol Aplikasi saja, tanpa pilihan ganti device."""
+    tg.send_message(chat_id, "Menu rangkaian:",
+                    reply_markup=control_menu_keyboard())
+
+
+def do_switch(tg, chat_id, profile):
+    """Ganti profil + buka Worxspace + screenshot. Dipakai semua jalur."""
+    if not aksi_lock.acquire(blocking=False):
+        tg.send_message(chat_id, "Sabar bro, rangkaian/jadwal lagi jalan.")
+        return
+    try:
+        _do_switch_isi(tg, chat_id, profile)
+    finally:
+        aksi_lock.release()
+
+
+def _do_switch_isi(tg, chat_id, profile):
+    if not switch_lock.acquire(blocking=False):
+        tg.send_message(chat_id, "Sabar bro, ganti profil sebelumnya "
+                                 "masih jalan.")
+        return
+    try:
+        tg.send_message(chat_id, "Lagi ganti ke %s..."
+                        % profile.get("name"))
+        empty, count = switch_profile(profile)
+        wake_screen()  # bangunkan layar sebelum buka + screenshot
+        open_worxspace()
+        time.sleep(get_screenshot_delay())
+        note = ("Bendel kosong, login manual di Worxspace."
+                if empty else "Bendel %d file sudah dicopy." % count)
+        caption = "Ganti ke %s selesai. %s" % (profile.get("name"), note)
+        try:
+            tg.send_photo(chat_id, screenshot_bytes(), caption)
+        except Exception as exc:  # screenshot gagal, ganti tetap selesai
+            tg.send_message(chat_id, caption
+                            + "\nScreenshot gagal: %s" % exc)
+    finally:
+        switch_lock.release()
+
+
+def do_buka(tg, chat_id):
+    """Buka Worxspace + screenshot, lalu menu kontrol lagi."""
+    # Izinkan lagi semua izin dulu sebelum aplikasi dibuka, supaya
+    # kamera/file/GPS tidak minta izin lagi. Gagal grant tidak
+    # menggagalkan aksi, lihat grant_all_permissions().
+    wake_screen()
+    open_worxspace()  # izin otomatis diizinkan di dalamnya
+    time.sleep(get_screenshot_delay())
+    try:
+        tg.send_photo(chat_id, screenshot_bytes(), "Worxspace dibuka.")
+    except Exception as exc:
+        tg.send_message(chat_id,
+                        "Worxspace dibuka. Screenshot gagal: %s" % exc)
+    show_control_menu(tg, chat_id)
+
+
+def do_masuk(tg, chat_id):
+    """Buka Worxspace, pencet Masuk login, screenshot, menu kontrol.
+
+    Menu pilihan lama sesudah /masuk tetap dimatikan; yang tampil
+    sesudahnya menu Kontrol Aplikasi.
+    """
+    tg.send_message(chat_id, "Lagi buka Worxspace, pencet tombol Masuk...")
+    wake_screen()
+    open_worxspace()  # izin otomatis diizinkan di dalamnya
+    time.sleep(5)
+    x, y, _width, _height = press_masuk()
+    time.sleep(get_screenshot_delay())
+    caption = "Tombol Masuk dipencet di (%d, %d). Ini hasilnya." % (x, y)
+    try:
+        tg.send_photo(chat_id, screenshot_bytes(), caption)
+    except Exception as exc:  # screenshot gagal, tap tetap sudah jalan
+        tg.send_message(chat_id, caption
+                        + "\nScreenshot gagal: %s" % exc)
+    show_control_menu(tg, chat_id)
+
+
+def do_screenshot(tg, chat_id):
+    """Screenshot layar HP, lalu menu kontrol lagi."""
+    wake_screen()
+    tg.send_photo(chat_id, screenshot_bytes(), "Screenshot layar HP.")
+    show_control_menu(tg, chat_id)
+
+
+def do_ocr(tg, chat_id, kata=None):
+    """Baca tulisan layar pakai OCR, balas teksnya, menu kontrol lagi.
+
+    kata kosong = kirim semua tulisan terbaca. Ada kata = lapor
+    KETEMU/TIDAK + barisnya. Dipakai perintah /ocr dan tombol
+    [OCR Baca Layar] di menu Kontrol Aplikasi.
+    """
+    tg.send_message(chat_id, "Lagi baca tulisan di layar...")
+    wake_screen()
+    try:
+        teks = baca_tulisan_layar()
+    except OcrError as exc:
+        tg.send_message(chat_id, "OCR gagal: %s" % exc)
+        show_control_menu(tg, chat_id)
+        return
+    tg.send_message(chat_id,
+                    format_hasil_ocr(teks, kata) + OCR_KETERANGAN)
+    show_control_menu(tg, chat_id)
+
+
+def do_ocr_tunggu(tg, chat_id, kata):
+    """Tunggu tulisan muncul (maks 30 detik), lapor ketemu/tidak."""
+    tg.send_message(
+        chat_id,
+        'Lagi nunggu tulisan "%s" muncul di layar '
+        "(maks 30 detik)..." % kata)
+    wake_screen()
+    try:
+        ketemu = tunggu_tulisan(kata, timeout=30)
+    except OcrError as exc:
+        tg.send_message(chat_id, "OCR gagal: %s" % exc)
+        show_control_menu(tg, chat_id)
+        return
+    if ketemu:
+        tg.send_message(chat_id,
+                        'Tulisan "%s" KETEMU, sudah muncul di layar.'
+                        % kata)
+    else:
+        tg.send_message(
+            chat_id,
+            'Tulisan "%s" TIDAK muncul-muncul dalam 30 detik.' % kata)
+    show_control_menu(tg, chat_id)
+
+
+def do_struktur(tg, chat_id, kata=None):
+    """Baca struktur layar, balas daftarnya, menu kontrol lagi.
+
+    kata kosong = semua tombol/tulisan + titiknya. Ada kata =
+    lapor KETEMU + titiknya / TIDAK + cuplikan daftar. Dipakai
+    perintah /struktur dan tombol [Struktur Layar].
+    """
+    tg.send_message(chat_id, "Lagi baca struktur layar...")
+    wake_screen()
+    try:
+        elemen = baca_struktur()
+    except StrukturError as exc:
+        tg.send_message(chat_id, "Baca struktur gagal: %s" % exc)
+        show_control_menu(tg, chat_id)
+        return
+    tg.send_message(
+        chat_id,
+        format_hasil_struktur(elemen, kata) + STRUKTUR_KETERANGAN)
+    show_control_menu(tg, chat_id)
+
+
+def do_pencet(tg, chat_id, nama):
+    """Pencet tombol pakai nama dari struktur, screenshot, menu lagi.
+
+    Titiknya diambil dari struktur layar saat itu juga, bukan titik
+    tetap. Nama tidak ketemu = balas jujur, tidak pencet apa-apa.
+    """
+    tg.send_message(chat_id, 'Lagi cari tombol "%s" di layar...' % nama)
+    wake_screen()
+    try:
+        elemen = baca_struktur()
+        ketemu = pencet_nama(nama, elemen)
+    except StrukturError as exc:
+        tg.send_message(chat_id, "Baca struktur gagal: %s" % exc)
+        show_control_menu(tg, chat_id)
+        return
+    if ketemu is None:
+        tg.send_message(
+            chat_id,
+            'Tombol "%s" TIDAK ketemu di layar, tidak ada yang '
+            "dipencet.\n\n" % nama
+            + format_hasil_struktur(elemen))
+        show_control_menu(tg, chat_id)
+        return
+    x, y = ketemu["tengah"]
+    time.sleep(get_screenshot_delay())
+    caption = ('Tombol "%s" dipencet di (%d, %d). Ini hasilnya.'
+               % (ketemu["tulisan"], x, y))
+    try:
+        tg.send_photo(chat_id, screenshot_bytes(), caption)
+    except Exception as exc:  # screenshot gagal, tap tetap sudah jalan
+        tg.send_message(chat_id, caption
+                        + "\nScreenshot gagal: %s" % exc)
+    show_control_menu(tg, chat_id)
+
+
+def parse_tap_arg(arg):
+    """Ubah arg /tap jadi (x, y), atau None kalau format salah.
+
+    Contoh benar: /tap 540 1845. Angka harus 0-10000.
+    """
+    bagian = (arg or "").replace(",", " ").split()
+    if len(bagian) != 2:
+        return None
+    try:
+        x, y = int(bagian[0]), int(bagian[1])
+    except ValueError:
+        return None
+    if not (0 <= x <= 10000 and 0 <= y <= 10000):
+        return None
+    return x, y
+
+
+def do_tap(tg, chat_id, x, y):
+    """Pencet titik bebas (x, y), screenshot, menu kontrol lagi.
+
+    Buat tombol yang tidak ada tulisannya, jadi /pencet nama
+    tidak bisa. Titiknya dari user, contoh /tap 540 1845.
+    """
+    tg.send_message(chat_id, "Lagi pencet titik (%d, %d)..." % (x, y))
+    wake_screen()
+    try:
+        tap_screen(x, y)
+    except Exception as exc:
+        tg.send_message(chat_id, "Tap gagal: %s" % exc)
+        show_control_menu(tg, chat_id)
+        return
+    time.sleep(get_screenshot_delay())
+    caption = "Titik (%d, %d) dipencet. Ini hasilnya." % (x, y)
+    try:
+        tg.send_photo(chat_id, screenshot_bytes(), caption)
+    except Exception as exc:
+        tg.send_message(chat_id, caption
+                        + "\nScreenshot gagal: %s" % exc)
+    show_control_menu(tg, chat_id)
+
+
+# --- Tandai layar: screenshot dikasih nomor di tiap tombol ----------
+# Bot baca struktur (daftar tombol + titik dari sistem), foto layar,
+# lalu gambar lingkaran + angka di titik tengah tiap elemen. User
+# lihat fotonya, balas nomornya saja, bot pencet titik nomor itu.
+# Gambar tanda pakai Pillow (pkg install python-pillow). Kalau
+# Pillow belum ada, bot tetap kirim screenshot + daftar nomornya.
+
+def elemen_tandai(elemen, maks=50):
+    """Elemen yang ditandai: ada titiknya + bisa dipencet/bertulisan.
+
+    Duplikat nama+titik yang sama cuma diambil sekali. Dibatasi
+    maks elemen supaya tanda di gambar tidak terlalu ramai.
+    """
+    daftar = []
+    terlihat = set()
+    for e in elemen or []:
+        tengah = e.get("tengah")
+        if not tengah:
+            continue
+        if not (e.get("bisa_dipencet") or e.get("tulisan")):
+            continue
+        kunci = ((e.get("tulisan") or "").strip().lower(), tengah)
+        if kunci in terlihat:
+            continue
+        terlihat.add(kunci)
+        daftar.append(e)
+        if len(daftar) >= maks:
+            break
+    return daftar
+
+
+def format_daftar_tandai(daftar):
+    """Daftar nomor + nama + titik buat dibalas ke Telegram."""
+    baris = ["Balas nomornya saja, bot pencet tombol itu:"]
+    for nomor, e in enumerate(daftar, 1):
+        x, y = e["tengah"]
+        nama = e.get("tulisan") or "(tanpa tulisan)"
+        baris.append("%d. %s titik %d,%d" % (nomor, nama, x, y))
+    return potong_teks_ocr("\n".join(baris))
+
+
+def gambar_tanda_screenshot(data, daftar):
+    """Gambar lingkaran + angka di screenshot. None kalau Pillow absen.
+
+    Lingkaran merah garis putih di titik tengah tiap elemen, angka
+    nomornya di tengah lingkaran. Hasilnya bytes PNG.
+    """
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+    except ImportError:
+        return None
+    gambar = Image.open(io.BytesIO(data)).convert("RGB")
+    lebar, _tinggi = gambar.size
+    jari = max(26, lebar // 30)
+    lukis = ImageDraw.Draw(gambar)
+    try:
+        font = ImageFont.truetype(
+            "DejaVuSans-Bold.ttf", int(jari * 1.1))
+    except Exception:
+        try:
+            font = ImageFont.load_default(size=int(jari * 1.1))
+        except Exception:
+            font = ImageFont.load_default()
+    for nomor, e in enumerate(daftar, 1):
+        x, y = e["tengah"]
+        lukis.ellipse([x - jari, y - jari, x + jari, y + jari],
+                      fill=(220, 30, 30), outline=(255, 255, 255),
+                      width=max(3, jari // 10))
+        teks = str(nomor)
+        try:
+            kotak = lukis.textbbox((0, 0), teks, font=font)
+            tw, th = kotak[2] - kotak[0], kotak[3] - kotak[1]
+            lukis.text((x - tw / 2 - kotak[0], y - th / 2 - kotak[1]),
+                       teks, fill=(255, 255, 255), font=font)
+        except Exception:
+            lukis.text((x - jari // 3, y - jari // 3), teks,
+                       fill=(255, 255, 255), font=font)
+    hasil = io.BytesIO()
+    gambar.save(hasil, format="PNG")
+    return hasil.getvalue()
+
+
+def do_tandai(tg, chat_id):
+    """Foto layar ditandai nomor, simpan daftarnya, tunggu balasan.
+
+    User balas nomor saja -> do_tandai_pilih() pencet titiknya.
+    """
+    tg.send_message(chat_id, "Lagi tandai tombol di layar...")
+    wake_screen()
+    try:
+        daftar = elemen_tandai(baca_struktur())
+    except StrukturError as exc:
+        tg.send_message(chat_id, "Baca struktur gagal: %s" % exc)
+        show_control_menu(tg, chat_id)
+        return
+    if not daftar:
+        tg.send_message(
+            chat_id,
+            "Tidak ada tombol yang bisa ditandai bro, struktur "
+            "layarnya kosong. Coba /ocr buat baca tulisannya.")
+        show_control_menu(tg, chat_id)
+        return
+    try:
+        foto = screenshot_bytes()
+    except Exception as exc:
+        tg.send_message(chat_id, "Screenshot gagal: %s" % exc)
+        show_control_menu(tg, chat_id)
+        return
+    # Daftar ini yang dipakai kalau user balas nomor. Daftar profil
+    # /ganti dibersihkan supaya balas angka tidak salah arti.
+    last_tandai[chat_id] = daftar
+    last_choices.pop(chat_id, None)
+    bertanda = gambar_tanda_screenshot(foto, daftar)
+    if bertanda is None:
+        tg.send_photo(chat_id, foto,
+                      "Screenshot layar (belum ditandai).")
+        tg.send_message(
+            chat_id,
+            "Pillow belum terinstall bro, jadi gambarnya belum "
+            "bisa ditandai nomor. Install sekali di Termux:\n"
+            "pkg install python-pillow\n"
+            "Sementara pakai daftar ini, balas nomornya saja "
+            "tetap bisa:\n\n" + format_daftar_tandai(daftar))
+    else:
+        tg.send_photo(
+            chat_id, bertanda,
+            "Tombol di layar ditandai nomor. Balas nomornya "
+            "saja, bot pencet tombol itu.")
+        tg.send_message(chat_id, format_daftar_tandai(daftar))
+    show_control_menu(tg, chat_id)
+
+
+def do_tandai_pilih(tg, chat_id, nomor):
+    """Balas nomor dari /tandai: pencet titik nomor itu.
+
+    Nomor di luar daftar = balas jujur, tidak pencet apa-apa,
+    daftar tetap disimpan biar bisa coba nomor lain.
+    """
+    daftar = last_tandai.get(chat_id) or []
+    if nomor < 1 or nomor > len(daftar):
+        tg.send_message(
+            chat_id,
+            "Nomor %d di luar daftar tanda (1-%d). Kirim "
+            "/tandai buat lihat tandanya lagi."
+            % (nomor, len(daftar)))
+        return
+    e = daftar[nomor - 1]
+    x, y = e["tengah"]
+    nama = e.get("tulisan") or "(tanpa tulisan)"
+    # Layar berubah sesudah dipencet, daftar tanda lama dibuang
+    # supaya nomor yang sama tidak kepencet dua kali tanpa sadar.
+    last_tandai.pop(chat_id, None)
+    tg.send_message(chat_id, 'Lagi pencet nomor %d "%s" di (%d, %d)...'
+                    % (nomor, nama, x, y))
+    wake_screen()
+    try:
+        tap_screen(x, y)
+    except Exception as exc:
+        tg.send_message(chat_id, "Tap gagal: %s" % exc)
+        show_control_menu(tg, chat_id)
+        return
+    time.sleep(get_screenshot_delay())
+    caption = ('Nomor %d "%s" dipencet di (%d, %d). Ini hasilnya.'
+               % (nomor, nama, x, y))
+    try:
+        tg.send_photo(chat_id, screenshot_bytes(), caption)
+    except Exception as exc:
+        tg.send_message(chat_id, caption
+                        + "\nScreenshot gagal: %s" % exc)
+    show_control_menu(tg, chat_id)
+
+
+
+# --- Rangkaian: pencet tombol berurutan dari LANGKAH_RANGKAIAN -----
+# Daftar langkahnya ada di dekat TITIK TOMBOL di atas, diedit user
+# sendiri. Di sini cuma mesinnya: tunggu tombol muncul di struktur,
+# pencet, lanjut. Nama tidak ketemu = berhenti, tidak nebak titik.
+
+def tunggu_tombol_struktur(nama, timeout=30, interval=2):
+    """Tunggu tombol bernama itu muncul. Elemennya atau None.
+
+    Struktur dibaca ulang tiap interval detik sampai timeout.
+    Yang dikembalikan elemen pertama yang cocok dan ada titiknya,
+    sama urutan kecocokannya dengan /pencet.
+    """
+    batas = time.monotonic() + timeout
+    while True:
+        elemen = baca_struktur()
+        for e in cari_elemen_struktur(elemen, nama):
+            if e.get("tengah"):
+                return e
+        sisa = batas - time.monotonic()
+        if sisa <= 0:
+            return None
+        time.sleep(min(interval, sisa))
+
+
+def _kirim_screenshot_rangkaian(tg, chat_id, caption):
+    """Kirim screenshot, gagalnya dibalas teks saja."""
+    try:
+        tg.send_photo(chat_id, screenshot_bytes(), caption)
+    except Exception as exc:
+        tg.send_message(chat_id, caption
+                        + "\nScreenshot gagal: %s" % exc)
+
+
+def _do_rangkaian_isi(tg, chat_id, langkah=None):
+    """Jalankan LANGKAH_RANGKAIAN berurutan, lapor tiap langkah.
+
+    Buka Worxspace dulu (izin otomatis lewat open_worxspace),
+    tiap langkah ditunggu muncul di struktur maks 30 detik.
+    Tidak muncul / struktur gagal = berhenti jujur + screenshot,
+    langkah sisanya tidak dijalankan.
+    """
+    if langkah is None:
+        langkah = LANGKAH_RANGKAIAN
+    langkah = [str(n).strip() for n in (langkah or [])
+               if str(n).strip()]
+    if not langkah:
+        tg.send_message(
+            chat_id,
+            "LANGKAH_RANGKAIAN masih kosong bro. Edit dulu di "
+            "bot.py dekat TITIK TOMBOL: satu baris satu nama "
+            "tombol persis dari /struktur, contoh \"Masuk\", "
+            "lalu kirim bot.py caption /update.")
+        show_control_menu(tg, chat_id)
+        return
+    tg.send_message(
+        chat_id,
+        "Rangkaian mulai bro, %d langkah: %s"
+        % (len(langkah), " -> ".join(langkah)))
+    wake_screen()
+    try:
+        open_worxspace()
+    except Exception as exc:
+        tg.send_message(chat_id, "Buka Worxspace gagal: %s. "
+                                 "Rangkaian berhenti." % exc)
+        show_control_menu(tg, chat_id)
+        return
+    for nomor, nama in enumerate(langkah, 1):
+        tg.send_message(
+            chat_id,
+            'Langkah %d/%d: nunggu tombol "%s" muncul '
+            "(maks 30 detik)..." % (nomor, len(langkah), nama))
+        try:
+            ketemu = tunggu_tombol_struktur(nama, timeout=30,
+                                            interval=2)
+        except StrukturError as exc:
+            _kirim_screenshot_rangkaian(
+                tg, chat_id,
+                'Langkah %d "%s": baca struktur gagal (%s). '
+                "Rangkaian berhenti di sini, langkah sisanya "
+                "tidak jalan." % (nomor, nama, exc))
+            show_control_menu(tg, chat_id)
+            return
+        if ketemu is None:
+            _kirim_screenshot_rangkaian(
+                tg, chat_id,
+                'Langkah %d "%s" TIDAK muncul-muncul dalam 30 '
+                "detik. Rangkaian berhenti di sini, tidak ada "
+                "yang dipencet di langkah ini. Cek nama "
+                "tombolnya pakai /struktur, samakan dengan "
+                "LANGKAH_RANGKAIAN." % (nomor, nama))
+            show_control_menu(tg, chat_id)
+            return
+        x, y = ketemu["tengah"]
+        try:
+            tap_screen(x, y)
+        except Exception as exc:
+            _kirim_screenshot_rangkaian(
+                tg, chat_id,
+                'Langkah %d "%s" ketemu di (%d, %d) tapi tap '
+                "gagal: %s. Rangkaian berhenti."
+                % (nomor, nama, x, y, exc))
+            show_control_menu(tg, chat_id)
+            return
+        tg.send_message(
+            chat_id,
+            'Langkah %d/%d beres: "%s" dipencet di (%d, %d).'
+            % (nomor, len(langkah), ketemu["tulisan"], x, y))
+        if nomor < len(langkah):
+            # Kasih waktu layar berganti sebelum cari tombol
+            # berikutnya, biar tidak baca layar lama.
+            time.sleep(2)
+    time.sleep(get_screenshot_delay())
+    _kirim_screenshot_rangkaian(
+        tg, chat_id,
+        "Rangkaian selesai bro, %d langkah semua dipencet. "
+        "Ini hasil akhirnya." % len(langkah))
+    show_control_menu(tg, chat_id)
+
+
+
+def do_rangkaian(tg, chat_id, langkah=None):
+    """Rangkaian manual: satu saja, tidak tabrakan jadwal."""
+    if not aksi_lock.acquire(blocking=False):
+        tg.send_message(chat_id, "Sabar bro, rangkaian/jadwal "
+                                 "sebelumnya masih jalan.")
+        return False
+    try:
+        _do_rangkaian_isi(tg, chat_id, langkah)
+        return True
+    finally:
+        aksi_lock.release()
+
+
+# --- Jadwal otomatis -------------------------------------------------
+# Thread penjaga jam bangun tiap 20 detik, bandingkan jam HP
+# sekarang dengan daftar JADWAL. Cocok + jadwal nyala + belum
+# pernah jalan di menit itu = ganti profil, cek aktif, rangkaian.
+# Catatan terakhir jalan disimpan di jadwal.json SEBELUM jalan,
+# jadi restart di menit yang sama tidak bikin jalan dobel.
+
+def load_jadwal_state(path=None):
+    path = path or JADWAL_PATH
+    """Baca jadwal.json. Rusak/belum ada = nyala, belum ada riwayat."""
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        terakhir = data.get("terakhir") or []
+        return {"aktif": bool(data.get("aktif", True)),
+                "terakhir": [str(x) for x in terakhir][-200:]}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {"aktif": True, "terakhir": []}
+
+
+def save_jadwal_state(state, path=None):
+    path = path or JADWAL_PATH
+    """Simpan jadwal.json atomik (tmp + fsync + replace)."""
+    tmp_path = path + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8") as fh:
+        json.dump({"aktif": bool(state.get("aktif", True)),
+                   "terakhir": list(state.get("terakhir") or [])[-200:]},
+                  fh)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp_path, path)
+
+
+def jadwal_aktif(path=None):
+    return load_jadwal_state(path)["aktif"]
+
+
+def set_jadwal_aktif(aktif, path=None):
+    state = load_jadwal_state(path)
+    state["aktif"] = bool(aktif)
+    save_jadwal_state(state, path)
+    return state["aktif"]
+
+
+def jadwal_valid(jadwal=None):
+    """Saring JADWAL: cuma baris jam HH:MM + nama tidak kosong."""
+    hasil = []
+    for baris in (JADWAL if jadwal is None else jadwal):
+        try:
+            jam, nama = baris
+        except (TypeError, ValueError):
+            continue
+        jam, nama = str(jam).strip(), str(nama).strip()
+        if re.fullmatch(r"([01][0-9]|2[0-3]):[0-5][0-9]", jam) and nama:
+            hasil.append((jam, nama))
+    return hasil
+
+
+def format_jadwal():
+    baris = ["🕐 Jadwal rangkaian: %s"
+             % ("NYALA" if jadwal_aktif() else "MATI")]
+    daftar = jadwal_valid()
+    if not daftar:
+        baris.append("Daftar JADWAL kosong/salah format. Edit "
+                     "di bot.py, contoh (\"05:30\", \"Moto g45\").")
+    for i, (jam, nama) in enumerate(daftar, 1):
+        baris.append("%d. %s -> %s" % (i, jam, nama))
+    baris.append("\nLangkah: %s"
+                 % " -> ".join(LANGKAH_RANGKAIAN))
+    baris.append("Matikan: /jadwalmati  Nyalakan: /jadwalnyala")
+    baris.append("Edit jam/nama di JADWAL dalam bot.py, "
+                 "simpan, kirim caption /update.")
+    return "\n".join(baris)
+
+
+def do_jadwal(tg, chat_id):
+    tg.send_message(chat_id, format_jadwal(),
+                    reply_markup=main_menu_keyboard())
+
+
+def do_jadwal_set(tg, chat_id, aktif):
+    set_jadwal_aktif(aktif)
+    tg.send_message(chat_id, "🕐 Jadwal sekarang %s bro."
+                    % ("NYALA" if aktif else "MATI"),
+                    reply_markup=main_menu_keyboard())
+
+
+def do_jadwal_toggle(tg, chat_id):
+    do_jadwal_set(tg, chat_id, not jadwal_aktif())
+
+
+def jalankan_jadwal(tg, owner_id, jam, nama_profil):
+    """Satu jadwal: ganti profil, cek aktif, baru rangkaian.
+
+    Gagal di tahap mana pun = lapor ke owner, rangkaian TIDAK
+    dilanjutkan. Screenshot bukti dikirim _do_rangkaian_isi.
+    """
+    if not aksi_lock.acquire(blocking=False):
+        tg.send_message(owner_id, "🕐 Jadwal %s %s dilewati bro, "
+                        "rangkaian/manual lain lagi jalan."
+                        % (jam, nama_profil))
+        return False
+    try:
+        tg.send_message(owner_id, "🕐 Jadwal %s: ganti ke %s..."
+                        % (jam, nama_profil))
+        try:
+            state = load_state()
+            profile, problem = find_profile(state["profiles"],
+                                            nama_profil)
+            if profile is None:
+                raise RuntimeError(problem)
+            if not switch_lock.acquire(blocking=False):
+                raise RuntimeError("ganti profil lain lagi jalan")
+            try:
+                switch_profile(profile)
+            finally:
+                switch_lock.release()
+            aktif_id = load_state().get("assignments", {}).get(
+                WORXSPACE_PKG)
+            if str(aktif_id) != str(profile.get("id")):
+                raise RuntimeError(
+                    "profil aktif tidak cocok sesudah ganti "
+                    "(aktif=%s, tujuan=%s)" % (aktif_id,
+                                               profile.get("id")))
+        except Exception as exc:
+            tg.send_message(owner_id, "🕐 Jadwal %s GAGAL ganti "
+                            "profil: %s. Rangkaian tidak "
+                            "dilanjutkan." % (jam, exc))
+            return False
+        tg.send_message(owner_id, "👤 Profil %s aktif, rangkaian "
+                        "jalan..." % profile.get("name"))
+        _do_rangkaian_isi(tg, owner_id)
+        return True
+    finally:
+        aksi_lock.release()
+
+
+def cek_jadwal_sekali(tg, owner_id, sekarang=None, path=None):
+    """Cek satu kali. Kembalikan daftar kunci jadwal yang jalan."""
+    sekarang = sekarang or datetime.datetime.now()
+    state = load_jadwal_state(path)
+    if not state["aktif"]:
+        return []
+    jam_ini = sekarang.strftime("%H:%M")
+    jalan = []
+    for jam, nama in jadwal_valid():
+        if jam != jam_ini:
+            continue
+        kunci = "%s %s|%s" % (sekarang.strftime("%Y-%m-%d"),
+                              jam, nama)
+        if kunci in state["terakhir"]:
+            continue  # sudah jalan menit ini, anti dobel
+        state["terakhir"].append(kunci)
+        save_jadwal_state(state, path)  # catat DULU sebelum jalan
+        jalankan_jadwal(tg, owner_id, jam, nama)
+        jalan.append(kunci)
+    return jalan
+
+
+def thread_jadwal(tg, owner_id):
+    """Penjaga jam: cek tiap 20 detik, selamanya (daemon)."""
+    while True:
+        time.sleep(20)
+        try:
+            cek_jadwal_sekali(tg, owner_id)
+        except Exception as exc:
+            print("Cek jadwal gagal: %s" % exc, flush=True)
+
+
+def do_izin(tg, chat_id):
+    """Cadangan: izinkan ulang semua izin Worxspace sekarang.
+
+    Normalnya izin sudah otomatis diizinkan tiap bot membuka
+    Worxspace (lihat open_worxspace), perintah ini cuma buat
+    jaga-jaga kalau masih ada dialog izin yang nyangkut.
+    """
+    tg.send_message(chat_id, "Lagi izinkan semua izin Worxspace...")
+    wake_screen()
+    grant_all_permissions()
+    pesan = ("Selesai bro, semua izin Worxspace sudah "
+             "diizinkan. Biasanya ini otomatis tiap bot "
+             "membuka aplikasinya, jadi kamu tidak perlu "
+             "pencet ini.\n"
+             "Kalau masih minta akses semua file, izinkan "
+             "manual sekali di Pengaturan ya, itu izin "
+             "khusus Android yang kadang tidak bisa "
+             "dipaksa bot.")
+    try:
+        tg.send_photo(chat_id, screenshot_bytes(), pesan)
+    except Exception as exc:
+        tg.send_message(chat_id, pesan
+                        + "\nScreenshot gagal: %s" % exc)
+    show_control_menu(tg, chat_id)
+
+
+def do_presensi(tg, chat_id):
+    """Pencet menu presensi + screenshot + menu kontrol lagi."""
+    tg.send_message(chat_id, "Lagi pencet tombol presensi...")
+    wake_screen()
+    x, y = press_presensi()
+    time.sleep(get_screenshot_delay())
+    caption = "Tombol presensi dipencet di (%d, %d). Ini hasilnya." % (x, y)
+    try:
+        tg.send_photo(chat_id, screenshot_bytes(), caption)
+    except Exception as exc:  # screenshot gagal, tap tetap sudah jalan
+        tg.send_message(chat_id, caption
+                        + "\nScreenshot gagal: %s" % exc)
+    show_control_menu(tg, chat_id)
+
+
+def do_masukpres(tg, chat_id):
+    """Pencet tombol Absen di layar presensi + screenshot + menu kontrol."""
+    tg.send_message(chat_id, "Lagi pencet tombol Masuk presensi...")
+    wake_screen()
+    x, y = press_masukpres()
+    time.sleep(get_screenshot_delay())
+    caption = ("Tombol Masuk presensi dipencet di (%d, %d). "
+               "Ini hasilnya." % (x, y))
+    try:
+        tg.send_photo(chat_id, screenshot_bytes(), caption)
+    except Exception as exc:  # screenshot gagal, tap tetap sudah jalan
+        tg.send_message(chat_id, caption
+                        + "\nScreenshot gagal: %s" % exc)
+    show_control_menu(tg, chat_id)
+
+
+def do_laporan(tg, chat_id):
+    """Pencet tombol Laporan + screenshot + menu kontrol lagi."""
+    tg.send_message(chat_id, "Lagi pencet tombol Laporan...")
+    wake_screen()
+    grant_all_permissions()  # izin file/kamera otomatis
+    x, y = press_laporan()
+    time.sleep(get_screenshot_delay())
+    caption = "Tombol Laporan dipencet di (%d, %d). Ini hasilnya." % (x, y)
+    try:
+        tg.send_photo(chat_id, screenshot_bytes(), caption)
+    except Exception as exc:  # screenshot gagal, tap tetap sudah jalan
+        tg.send_message(chat_id, caption
+                        + "\nScreenshot gagal: %s" % exc)
+    show_control_menu(tg, chat_id)
+
+
+def do_addlaporan(tg, chat_id):
+    """Pencet tombol Add Laporan + screenshot + menu kontrol lagi."""
+    tg.send_message(chat_id, "Lagi pencet tombol Add Laporan...")
+    wake_screen()
+    grant_all_permissions()  # izin file/kamera otomatis
+    x, y = press_addlaporan()
+    time.sleep(get_screenshot_delay())
+    caption = ("Tombol Add Laporan dipencet di (%d, %d). "
+               "Ini hasilnya." % (x, y))
+    try:
+        tg.send_photo(chat_id, screenshot_bytes(), caption)
+    except Exception as exc:  # screenshot gagal, tap tetap sudah jalan
+        tg.send_message(chat_id, caption
+                        + "\nScreenshot gagal: %s" % exc)
+    show_control_menu(tg, chat_id)
+
+
+def do_cekpoin(tg, chat_id):
+    """Pencet tombol Cek Poin + screenshot + menu kontrol lagi."""
+    tg.send_message(chat_id, "Lagi pencet tombol Cek Poin...")
+    wake_screen()
+    x, y = press_cekpoin()
+    time.sleep(get_screenshot_delay())
+    caption = "Tombol Cek Poin dipencet di (%d, %d). Ini hasilnya." % (x, y)
+    try:
+        tg.send_photo(chat_id, screenshot_bytes(), caption)
+    except Exception as exc:  # screenshot gagal, tap tetap sudah jalan
+        tg.send_message(chat_id, caption
+                        + "\nScreenshot gagal: %s" % exc)
+    show_control_menu(tg, chat_id)
+
+
+def do_back(tg, chat_id):
+    """Tekan Back Android + screenshot."""
+    tg.send_message(chat_id, "Lagi pencet Back...")
+    wake_screen()
+    press_back()
+    time.sleep(3)
+    caption = "Tombol Back dipencet. Ini hasilnya."
+    try:
+        tg.send_photo(chat_id, screenshot_bytes(), caption)
+    except Exception as exc:  # screenshot gagal, Back tetap sudah jalan
+        tg.send_message(chat_id, caption
+                        + "\nScreenshot gagal: %s" % exc)
+    show_control_menu(tg, chat_id)
+
+
+def show_ganti_choices(tg, chat_id):
+    state = load_state()
+    active_id = state.get("assignments", {}).get(WORXSPACE_PKG)
+    counts = {}
+    for profile in state["profiles"]:
+        _src, _legacy, count = bundle_source(profile["id"])
+        counts[str(profile["id"])] = count
+    text, keyboard, ids = profile_choice_data(
+        state["profiles"], active_id, counts)
+    last_choices[chat_id] = ids
+    last_tandai.pop(chat_id, None)
+    # Baris terakhir [Back Menu] buat kembali ke menu utama.
+    keyboard["inline_keyboard"].append(
+        [{"text": "⬅️ Back Menu", "callback_data": "menu:utama"}])
+    tg.send_message(chat_id, text, reply_markup=keyboard)
+
+
+def show_delay_choices(tg, chat_id):
+    """Tampilkan lama tunggu sekarang + tombol pilihan detik."""
+    current = get_screenshot_delay()
+    tg.send_message(
+        chat_id,
+        "Lama tunggu sebelum screenshot sekarang %d detik.\n"
+        "Pencet tombol buat ganti:" % current,
+        reply_markup=delay_menu_keyboard(current))
+
+
+# Tombol inline dipencet user (tombol nama profil, Presensi,
+# Absen, Back, pilihan delay). Isi tombol dibaca dari callback_data.
+def handle_callback(tg, callback, before_restart=None):
+    """Tombol inline profil dipencet. Owner sudah dicek di loop utama."""
+    callback_id = callback.get("id")
+    chat_id = ((callback.get("message") or {}).get("chat") or {}).get("id")
+    data = str(callback.get("data") or "")
+    if data.startswith("menu:") or data.startswith("aksi:"):
+        if chat_id is None:
+            if callback_id:
+                tg.answer_callback_query(callback_id,
+                                         "Pilihan tidak dikenal.")
+            return
+        # Pindah tampilan menu.
+        if data == "menu:utama":
+            tg.answer_callback_query(callback_id, "Menu utama.")
+            show_main_menu(tg, chat_id)
+            return
+        if data == "menu:kontrol":
+            tg.answer_callback_query(callback_id, "Kontrol Aplikasi.")
+            show_control_menu(tg, chat_id)
+            return
+        if data == "menu:ganti":
+            tg.answer_callback_query(callback_id, "👤 Ganti Profil.")
+            show_ganti_choices(tg, chat_id)
+            return
+        if data == "aksi:updateonline":
+            tg.answer_callback_query(callback_id, "🔄 Update Online...")
+            do_update_online(tg, chat_id,
+                             before_restart=before_restart)
+            return
+        # Tombol kontrol aplikasi: aksi sama seperti perintah teks,
+        # sesudahnya menu kontrol tampil lagi (di dalam do_*).
+        aksi = {
+            "aksi:buka": ("Buka Worxspace...", do_buka),
+            "aksi:masuk": ("Pencet Masuk...", do_masuk),
+            "aksi:pres": ("Pencet Pres...", do_presensi),
+            "aksi:absen": ("Pencet Absen...", do_masukpres),
+            "aksi:laporan": ("Pencet Laporan...", do_laporan),
+            "aksi:addlaporan": ("Pencet Add Laporan...", do_addlaporan),
+            "aksi:cekpoin": ("Pencet Cek Poin...", do_cekpoin),
+            "aksi:screenshot": ("📸 Screenshot...", do_screenshot),
+            "aksi:ocr": ("Baca tulisan layar...", do_ocr),
+            "aksi:struktur": ("Baca struktur layar...", do_struktur),
+            "aksi:tandai": ("Tandai layar...", do_tandai),
+            "aksi:rangkaian": ("▶️ Jalan Rangkaian...", do_rangkaian),
+            "aksi:jadwal": ("🕐 Jadwal...", do_jadwal),
+            "aksi:jadwaltoggle": ("⏸️ Jadwal Mati/Nyala...",
+                                  do_jadwal_toggle),
+            "aksi:izin": ("Izinkan semua izin...", do_izin),
+            "aksi:delay": ("Atur delay...", show_delay_choices),
+            "aksi:backhp": ("Back HP...", do_back),
+        }.get(data)
+        if aksi is None:
+            tg.answer_callback_query(callback_id,
+                                     "Pilihan tidak dikenal.")
+            return
+        tg.answer_callback_query(callback_id, aksi[0])
+        aksi[1](tg, chat_id)
+        return
+    if data.startswith("delay:"):
+        delay = parse_delay_callback(callback.get("data"))
+        if chat_id is None or delay is None:
+            if callback_id:
+                tg.answer_callback_query(callback_id,
+                                         "Pilihan tidak dikenal.")
+            return
+        set_screenshot_delay(delay)
+        tg.answer_callback_query(
+            callback_id, "Lama tunggu %d detik." % delay)
+        tg.send_message(
+            chat_id,
+            "Lama tunggu sebelum screenshot sekarang %d detik." % delay)
+        show_control_menu(tg, chat_id)
+        return
+    menu_action = parse_menu_callback(callback.get("data"))
+    if menu_action is not None:
+        if chat_id is None:
+            if callback_id:
+                tg.answer_callback_query(callback_id, "Pilihan tidak dikenal.")
+            return
+        tg.answer_callback_query(
+            callback_id,
+            {"pres": "Pencet presensi...",
+             "laporan": "Pencet Laporan...",
+             "addlaporan": "Pencet Add Laporan...",
+             "cekpoin": "Pencet Cek Poin...",
+             "masukpres": "Pencet Absen...",
+             "back": "Pencet Back..."}[menu_action])
+        if menu_action == "pres":
+            do_presensi(tg, chat_id)
+        elif menu_action == "laporan":
+            do_laporan(tg, chat_id)
+        elif menu_action == "addlaporan":
+            do_addlaporan(tg, chat_id)
+        elif menu_action == "cekpoin":
+            do_cekpoin(tg, chat_id)
+        elif menu_action == "masukpres":
+            do_masukpres(tg, chat_id)
+        else:
+            do_back(tg, chat_id)
+        return
+    profile_id = parse_callback_data(callback.get("data"))
+    if chat_id is None or profile_id is None:
+        if callback_id:
+            tg.answer_callback_query(callback_id, "Pilihan tidak dikenal.")
+        return
+    state = load_state()
+    profile = next((p for p in state["profiles"]
+                    if str(p.get("id")) == profile_id), None)
+    if profile is None:
+        tg.answer_callback_query(callback_id, "Profil tidak ditemukan.")
+        tg.send_message(chat_id, "Gagal: profil itu sudah tidak ada, "
+                                 "kirim /ganti lagi.")
+        return
+    tg.answer_callback_query(callback_id,
+                             "Ganti ke %s..." % profile.get("name"))
+    do_switch(tg, chat_id, profile)
+
+
+# Perintah teks dari Telegram masuk ke sini. Tiap "if cmd == ..."
+# adalah satu perintah. Perintah baru ditambah sebagai if baru
+# sebelum baris terakhir "Perintah tidak dikenal".
+# Balas angka saja (tanpa /) artinya pilih nomor dari daftar /ganti.
+def handle_command(tg, chat_id, text, before_restart=None):
+    # Tombol [Menu] persisten di kiri bawah chat mengirim teks
+    # "Menu" biasa (bukan perintah /), tampilkan menu utama lagi.
+    if (text or "").strip().lower() == "menu":
+        show_main_menu(tg, chat_id)
+        return
+    cmd, arg = parse_command(text)
+    if cmd in (None, ""):
+        number = parse_number_choice(text)
+        if number is not None:
+            if last_tandai.get(chat_id):
+                do_tandai_pilih(tg, chat_id, number)
+                return
+            ids = last_choices.get(chat_id)
+            if not ids:
+                tg.send_message(chat_id, "Belum ada daftar pilihan. "
+                                         "Kirim /ganti atau /tandai "
+                                         "dulu, baru balas angkanya.")
+                return
+            profile_id = resolve_number_choice(ids, number)
+            if profile_id is None:
+                tg.send_message(chat_id, "Nomor %d di luar daftar "
+                                         "(1-%d). Kirim /ganti buat "
+                                         "lihat daftarnya lagi."
+                                         % (number, len(ids)))
+                return
+            state = load_state()
+            profile = next((p for p in state["profiles"]
+                            if str(p.get("id")) == profile_id), None)
+            if profile is None:
+                tg.send_message(chat_id, "Gagal: profil itu sudah tidak "
+                                         "ada, kirim /ganti lagi.")
+                return
+            do_switch(tg, chat_id, profile)
+            return
+        show_main_menu(tg, chat_id)
+        return
+    if cmd in ("start", "menu"):
+        show_main_menu(tg, chat_id)
+        return
+    if cmd in ("bantuan", "help"):
+        tg.send_message(chat_id, BANTUAN,
+                        reply_markup=main_menu_keyboard())
+        return
+    if cmd == "izin":
+        do_izin(tg, chat_id)
+        return
+    if cmd == "profil":
+        state = load_state()
+        active_id = state.get("assignments", {}).get(WORXSPACE_PKG)
+        lines = ["Daftar profil Siluman:"]
+        for profile in state["profiles"]:
+            _src, _legacy, count = bundle_source(profile["id"])
+            mark = " (aktif)" if profile["id"] == active_id else ""
+            bendel = ("bendel %d file" % count) if count else "bendel kosong"
+            lines.append("- %s%s, %s" % (profile.get("name"), mark, bendel))
+        lines.append("\nGanti: /ganti <nama>")
+        tg.send_message(chat_id, "\n".join(lines))
+        return
+    if cmd == "ganti":
+        if not arg:
+            show_ganti_choices(tg, chat_id)
+            return
+        state = load_state()
+        profile, problem = find_profile(state["profiles"], arg)
+        if profile is None:
+            tg.send_message(chat_id, "Gagal: " + problem)
+            return
+        do_switch(tg, chat_id, profile)
+        return
+    if cmd == "buka":
+        do_buka(tg, chat_id)
+        return
+    if cmd == "masuk":
+        do_masuk(tg, chat_id)
+        return
+    if cmd == "pres":
+        do_presensi(tg, chat_id)
+        return
+    if cmd in ("absen", "masukpres"):
+        do_masukpres(tg, chat_id)
+        return
+    if cmd == "laporan":
+        do_laporan(tg, chat_id)
+        return
+    if cmd == "addlaporan":
+        do_addlaporan(tg, chat_id)
+        return
+    if cmd == "cekpoin":
+        do_cekpoin(tg, chat_id)
+        return
+    if cmd == "back":
+        do_back(tg, chat_id)
+        return
+    if cmd == "delay":
+        show_delay_choices(tg, chat_id)
+        return
+    if cmd == "screenshot":
+        do_screenshot(tg, chat_id)
+        return
+    if cmd == "ocr":
+        # /ocr            -> baca semua tulisan di layar
+        # /ocr Presensi   -> cari kata Presensi, KETEMU/TIDAK
+        # /ocr tunggu Presensi -> nunggu kata itu muncul, maks 30 detik
+        bagian = arg.split(None, 1)
+        if bagian and bagian[0].lower() == "tunggu":
+            kata = bagian[1].strip() if len(bagian) > 1 else ""
+            if not kata:
+                tg.send_message(
+                    chat_id,
+                    "Tulis kata yang ditunggu, contoh: "
+                    "/ocr tunggu Presensi")
+                return
+            do_ocr_tunggu(tg, chat_id, kata)
+            return
+        do_ocr(tg, chat_id, arg.strip() or None)
+        return
+    if cmd == "struktur":
+        # /struktur        -> daftar tombol/tulisan + titiknya
+        # /struktur Masuk  -> cari tombol Masuk, KETEMU + titik
+        do_struktur(tg, chat_id, arg.strip() or None)
+        return
+    if cmd == "pencet":
+        # /pencet Masuk -> pencet tombol bernama Masuk pakai titik
+        # dari struktur layar, bukan titik tetap.
+        if not arg.strip():
+            tg.send_message(
+                chat_id,
+                "Tulis nama tombolnya, contoh: /pencet Masuk\n"
+                "Lihat nama tombol di layar pakai /struktur.")
+            return
+        do_pencet(tg, chat_id, arg.strip())
+        return
+    if cmd == "tap":
+        # /tap 540 1845 -> pencet titik bebas itu.
+        titik = parse_tap_arg(arg)
+        if titik is None:
+            tg.send_message(
+                chat_id,
+                "Formatnya /tap x y, contoh: /tap 540 1845\n"
+                "x dan y angka 0-10000.")
+            return
+        do_tap(tg, chat_id, titik[0], titik[1])
+        return
+    if cmd == "tandai":
+        # /tandai -> foto layar ditandai nomor, balas nomornya.
+        do_tandai(tg, chat_id)
+        return
+    if cmd == "rangkaian":
+        # /rangkaian -> pencet LANGKAH_RANGKAIAN berurutan.
+        do_rangkaian(tg, chat_id)
+        return
+    if cmd == "jadwal":
+        do_jadwal(tg, chat_id)
+        return
+    if cmd == "jadwalmati":
+        do_jadwal_set(tg, chat_id, False)
+        return
+    if cmd == "jadwalnyala":
+        do_jadwal_set(tg, chat_id, True)
+        return
+    if cmd == "update":
+        tg.send_message(chat_id, "Kirim file bot.py baru sebagai dokumen "
+                                 "(lampiran file, bukan foto) dengan "
+                                 "caption /update. Atau pencet "
+                                 "🔄 Update Online / /updateonline "
+                                 "buat download dari update_url.")
+        return
+    if cmd == "updateonline":
+        do_update_online(tg, chat_id, before_restart=before_restart)
+        return
+    tg.send_message(chat_id, "Perintah tidak dikenal.\n\n" + MENU,
+                    reply_markup=main_menu_keyboard())
+
+
+def data_is_update_online(callback):
+    return str(callback.get("data") or "") == "aksi:updateonline"
+
+
+# Satu pesan/tombol masuk dari Telegram. Di sinilah owner dicek:
+# pengirim selain owner_id diabaikan total, tidak dibalas apa-apa.
+def process_update(tg, owner_id, update, before_restart=None,
+                   allowed_ids=None):
+    """Proses satu update. Owner + controller tambahan dilayani."""
+    callback = update.get("callback_query") or {}
+    if callback:
+        sender = (callback.get("from") or {}).get("id")
+        if not is_controller(sender, owner_id, allowed_ids):
+            if sender is not None:
+                print("Tombol dari ID %s diabaikan (bukan owner)."
+                      % sender, flush=True)
+            return
+        if data_is_update_online(callback) and sender != owner_id:
+            chat_id = ((callback.get("message") or {})
+                       .get("chat") or {}).get("id")
+            if chat_id is not None:
+                tg.send_message(chat_id,
+                                "Update bot hanya boleh owner.")
+            return
+        try:
+            handle_callback(tg, callback,
+                            before_restart=before_restart)
+        except Exception as exc:
+            print("Callback gagal: %s" % exc, flush=True)
+            chat_id = ((callback.get("message") or {})
+                       .get("chat") or {}).get("id")
+            if chat_id is not None:
+                try:
+                    tg.send_message(chat_id, "Gagal: %s" % exc)
+                except Exception:
+                    pass
+        return
+    message = update.get("message") or {}
+    sender = (message.get("from") or {}).get("id")
+    chat_id = (message.get("chat") or {}).get("id")
+    text = message.get("text") or ""
+    if not is_controller(sender, owner_id, allowed_ids):
+        if sender is not None:
+            print("Perintah dari ID %s diabaikan (bukan owner)."
+                  % sender, flush=True)
+        return
+    if chat_id is None:
+        return
+    document = message.get("document") or {}
+    try:
+        if document and is_update_caption(message.get("caption")):
+            if sender != owner_id:
+                # Controller kedua boleh kontrol, tapi ganti kode bot
+                # (/update) tetap hak owner saja.
+                tg.send_message(chat_id,
+                                "Update bot hanya boleh owner.")
+                return
+            handle_update_document(tg, chat_id, document,
+                                   before_restart=before_restart)
+            return
+        if not text:
+            return
+        if parse_command(text)[0] == "updateonline" \
+                and sender != owner_id:
+            tg.send_message(chat_id, "Update bot hanya boleh owner.")
+            return
+        handle_command(tg, chat_id, text,
+                       before_restart=before_restart)
+    except Exception as exc:
+        print("Perintah %r gagal: %s" % (text[:60], exc), flush=True)
+        try:
+            tg.send_message(chat_id, "Gagal: %s" % exc)
+        except Exception:
+            pass
+
+
+def poll_once(tg, owner_id, offset, offset_path=OFFSET_PATH,
+              allowed_ids=None):
+    """Satu putaran getUpdates. Kembalikan offset berikutnya.
+
+    Offset disimpan persisten sesudah tiap update selesai diproses.
+    Untuk /update, offset disimpan lewat before_restart SEBELUM
+    os.execv, jadi pesan update tidak diproses ulang sesudah restart
+    (akar bug loop balasan "Update bot.py berhasil" berulang).
+    """
+    params = {"timeout": 30}
+    if offset is not None:
+        params["offset"] = offset
+    updates = tg.call("getUpdates", params, timeout=45) or []
+    for update in updates:
+        next_offset = update["update_id"] + 1
+
+        def save_before_restart(value=next_offset):
+            save_offset(value, offset_path)
+
+        try:
+            process_update(tg, owner_id, update,
+                           before_restart=save_before_restart,
+                           allowed_ids=allowed_ids)
+        finally:
+            # Kalau /update restart via execv, baris ini tidak jalan di
+            # proses lama — offset sudah disimpan before_restart.
+            offset = next_offset
+            save_offset(offset, offset_path)
+    return offset
+
+
+# Loop utama: bot hidup terus di Termux, nanya ke Telegram
+# "ada pesan baru?" (getUpdates), proses, ulangi. Ctrl+C berhenti.
+def main():
+    cfg = load_config()
+    # Baca lagi pilihan /delay dari delay.json tiap bot start.
+    global screenshot_delay
+    screenshot_delay = load_delay()
+    tg = Telegram(cfg["bot_token"])
+    me = tg.call("getMe")
+    print("Bot rangkaian jalan: @%s. Owner-only %d. Jadwal %s: %s. "
+          "Ctrl+C untuk berhenti."
+          % (me.get("username", "?"), cfg["owner_id"],
+             "NYALA" if jadwal_aktif() else "MATI",
+             jadwal_valid()), flush=True)
+    threading.Thread(target=thread_jadwal,
+                     args=(tg, cfg["owner_id"]),
+                     daemon=True).start()
+    offset = load_offset()
+    first_start = offset is None
+    while True:
+        try:
+            if first_start:
+                # Belum ada offset tersimpan: lewati perintah lama yang
+                # menumpuk, hanya layani yang masuk sesudah bot hidup.
+                offset = drop_backlog(tg)
+                first_start = False
+            offset = poll_once(tg, cfg["owner_id"], offset,
+                               allowed_ids=cfg.get("allowed_ids"))
+        except Exception as exc:
+            print("getUpdates gagal: %s (coba lagi 5 detik)" % exc,
+                  flush=True)
+            time.sleep(5)
+            continue
+
+
+if __name__ == "__main__":
+    main()
