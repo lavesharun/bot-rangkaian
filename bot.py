@@ -42,7 +42,10 @@
 #        langkahnya kamu edit sendiri di LANGKAH_RANGKAIAN
 #        dekat TITIK TOMBOL. Cari kata "LANGKAH_RANGKAIAN".
 #  14. jadwal                 <- JADWAL jam + nama profil, thread
-#        penjaga jam cek tiap 20 detik. Cari kata JADWAL.
+#        penjaga jam cek tiap 20 detik. Jadwal juga bisa
+#        ditambah/dihapus lewat Telegram: /tambahjadwal,
+#        /hapusjadwal, tombol ➕ Tambah Jadwal. Jadwal tambahan
+#        tersimpan di jadwal-user.json. Cari kata JADWAL.
 #  15. update online          <- tombol 🔄 Update Online, download
 #        bot.py dari update_url config.json. Cari updateonline.
 # Komentar diawali tanda #. Baris komentar tidak dijalankan Python,
@@ -82,6 +85,10 @@ DELAY_PATH = os.path.join(BASE_DIR, "delay.json")
 # Status jadwal nyala/mati + jadwal terakhir yang sudah jalan,
 # disimpan persisten biar habis restart tidak jalan dobel.
 JADWAL_PATH = os.path.join(BASE_DIR, "jadwal.json")
+# Jadwal tambahan yang diinput user lewat Telegram
+# (/tambahjadwal atau tombol ➕ Tambah Jadwal). Persisten di file
+# ini, digabung dengan JADWAL bawaan di bot.py pas dicek.
+JADWAL_USER_PATH = os.path.join(BASE_DIR, "jadwal-user.json")
 
 # Nama paket aplikasi. Ini alamat tetapnya, jangan diganti.
 SILUMAN_PKG = "com.siluman.moto"
@@ -229,6 +236,12 @@ LANGKAH_RANGKAIAN = [
 # Hapus baris = jadwal itu hilang. Simpan, kirim caption /update.
 # Jadwal bisa dimatikan sementara pakai /jadwalmati (daftarnya
 # tetap ada), dinyalakan lagi /jadwalnyala. Lihat daftar: /jadwal.
+# Input lewat Telegram juga bisa, tanpa edit file ini:
+#   /tambahjadwal 04:16 Moto g45   (tambah jadwal)
+#   /hapusjadwal 2                 (hapus nomor dari /jadwal)
+#   tombol ➕ Tambah Jadwal         (bot tanya jam, lalu profil)
+# Jadwal tambahan tersimpan persisten di jadwal-user.json dan
+# jalan sama seperti jadwal bawaan di bawah ini.
 JADWAL = [
     ("05:30", "Moto g45"),
     ("06:00", "Redmi Note 7"),
@@ -276,6 +289,10 @@ last_choices = {}
 # Daftar tanda terakhir per chat dari /tandai, untuk balas nomor.
 # Isinya daftar elemen bernomor; balas angka saja = pencet nomor itu.
 last_tandai = {}
+# Proses tambah jadwal lewat tombol per chat: bot tanya jam dulu,
+# user balas jam, bot tanya nama profil (tombol pilihan), simpan.
+# Isinya {"tahap": "jam"} lalu {"tahap": "profil", "jam": "04:16"}.
+pending_tambah_jadwal = {}
 
 
 # ---------------------------------------------------------------- config
@@ -1617,7 +1634,9 @@ def main_menu_keyboard():
     return {"inline_keyboard": [
         [{"text": "▶️ Jalan Rangkaian", "callback_data": "aksi:rangkaian"}],
         [{"text": "🕐 Jadwal", "callback_data": "aksi:jadwal"},
-         {"text": "👤 Ganti Profil", "callback_data": "menu:ganti"}],
+         {"text": "➕ Tambah Jadwal",
+          "callback_data": "aksi:tambahjadwal"}],
+        [{"text": "👤 Ganti Profil", "callback_data": "menu:ganti"}],
         [{"text": "📸 Screenshot", "callback_data": "aksi:screenshot"}],
         [{"text": "⏸️ Jadwal Mati/Nyala: " + status,
           "callback_data": "aksi:jadwaltoggle"}],
@@ -1834,33 +1853,43 @@ def do_update_online(tg, chat_id, before_restart=None, url=None,
 MENU = ("Bot rangkaian Siluman\n\n"
         "▶️ Jalan Rangkaian = jalanin langkah sekarang.\n"
         "🕐 Jadwal = lihat jadwal jam + profil.\n"
+        "➕ Tambah Jadwal = input jadwal lewat Telegram, bot "
+        "tanya jam lalu profil.\n"
         "👤 Ganti Profil = pilih profil manual.\n"
         "📸 Screenshot = foto layar HP.\n"
         "⏸️ Jadwal Mati/Nyala = matikan/nyalakan jadwal.\n"
         "🔄 Update Online = download bot.py terbaru dari "
         "update_url config.json (raw GitHub sendiri).\n\n"
-        "Perintah teks: /rangkaian /jadwal /jadwalmati "
-        "/jadwalnyala /profil /ganti /screenshot /struktur "
-        "/pencet /tap /tandai /ocr /delay /bantuan /update "
-        "/updateonline\n"
-        "Langkah diedit di LANGKAH_RANGKAIAN, jadwal diedit "
-        "di JADWAL, dua-duanya di bot.py. Bot ini owner-only.")
+        "Perintah teks: /rangkaian /jadwal /tambahjadwal "
+        "/hapusjadwal /jadwalmati /jadwalnyala /profil /ganti "
+        "/screenshot /struktur /pencet /tap /tandai /ocr "
+        "/delay /bantuan /update /updateonline\n"
+        "Tambah jadwal: /tambahjadwal 04:16 Moto g45. Hapus: "
+        "/hapusjadwal <nomor dari /jadwal>. Langkah diedit di "
+        "LANGKAH_RANGKAIAN di bot.py. Bot ini owner-only.")
 
 BANTUAN = (
     "Bantuan bot rangkaian Siluman\n\n"
     "▶️ /rangkaian jalanin LANGKAH_RANGKAIAN sekarang: bot "
     "buka Worxspace, tunggu tiap tombol muncul di struktur, "
     "pencet pakai nama, kirim screenshot hasil.\n"
-    "🕐 /jadwal lihat daftar jadwal + status nyala/mati. "
-    "Pas jamnya, bot ganti profil sesuai JADWAL, cek profil "
-    "aktifnya benar, jalanin rangkaian, kirim screenshot "
-    "bukti ke owner. Gagal ganti profil = lapor, rangkaian "
-    "tidak dilanjutkan.\n"
+    "🕐 /jadwal lihat daftar jadwal bernomor + status "
+    "nyala/mati. Pas jamnya, bot ganti profil sesuai jadwal, "
+    "cek profil aktifnya benar, jalanin rangkaian, kirim "
+    "screenshot bukti ke owner. Gagal ganti profil = lapor, "
+    "rangkaian tidak dilanjutkan.\n"
+    "➕ Input jadwal lewat Telegram: pencet tombol "
+    "➕ Tambah Jadwal (bot tanya jam JJ:MM, lalu tombol "
+    "pilihan profil), atau langsung /tambahjadwal 04:16 "
+    "Moto g45. Jam 00-23, menit 00-59, nama profil harus "
+    "ada di /profil. Jadwal tambahan tersimpan persisten "
+    "di jadwal-user.json, jalan sama seperti bawaan.\n"
+    "Hapus jadwal: /hapusjadwal <nomor>, nomornya lihat "
+    "di /jadwal.\n"
     "/jadwalmati matikan jadwal sementara, /jadwalnyala "
     "nyalakan lagi. Statusnya tersimpan walau bot restart.\n"
-    "Edit jadwal: buka bot.py cari JADWAL, tiap baris "
-    "(\"05:30\", \"Moto g45\"), jam format 24 jam, nama profil "
-    "persis dari /profil. Boleh lebih dari 3 baris.\n"
+    "Jadwal bawaan contoh juga masih bisa diedit di bot.py "
+    "cari JADWAL, tiap baris (\"05:30\", \"Moto g45\").\n"
     "Edit langkah: cari LANGKAH_RANGKAIAN, satu baris satu "
     "nama tombol persis dari /struktur.\n"
     "👤 /ganti pilih profil manual, /profil lihat daftar. "
@@ -2477,40 +2506,341 @@ def set_jadwal_aktif(aktif, path=None):
     return state["aktif"]
 
 
-def jadwal_valid(jadwal=None):
-    """Saring JADWAL: cuma baris jam HH:MM + nama tidak kosong."""
-    hasil = []
-    for baris in (JADWAL if jadwal is None else jadwal):
+def validasi_jam(teks):
+    """Jam 'JJ:MM' valid -> 'JJ:MM' rapi, selain itu None.
+
+    Jam 00-23, menit 00-59. '4:16' diterima, dirapikan '04:16'.
+    """
+    cocok = re.fullmatch(r"([0-9]{1,2}):([0-9]{2})",
+                         str(teks or "").strip())
+    if not cocok:
+        return None
+    jam, menit = int(cocok.group(1)), int(cocok.group(2))
+    if jam > 23 or menit > 59:
+        return None
+    return "%02d:%02d" % (jam, menit)
+
+
+def _baris_jadwal_valid(baris):
+    """Satu baris jadwal -> (jam, nama) valid, atau None."""
+    if isinstance(baris, dict):
+        jam = baris.get("jam")
+        nama = baris.get("nama", baris.get("name"))
+    else:
         try:
             jam, nama = baris
         except (TypeError, ValueError):
-            continue
-        jam, nama = str(jam).strip(), str(nama).strip()
-        if re.fullmatch(r"([01][0-9]|2[0-3]):[0-5][0-9]", jam) and nama:
-            hasil.append((jam, nama))
+            return None
+    jam = validasi_jam(jam)
+    nama = str(nama or "").strip()
+    return (jam, nama) if jam and nama else None
+
+
+def load_jadwal_user(path=None):
+    """Baca jadwal-user.json: jadwal tambahan + bawaan disembunyikan.
+
+    Format file: {"jadwal": [{"jam": "04:16", "nama": "Moto g45"}],
+    "sembunyi_bawaan": [["05:30", "Moto g45"]]}. File rusak/belum
+    ada = kosong, jadwal bawaan tetap jalan.
+    """
+    path = path or JADWAL_USER_PATH
+    hasil = {"jadwal": [], "sembunyi_bawaan": []}
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError, TypeError):
+        return hasil
+    if isinstance(data, list):  # format lama: daftar baris saja
+        data = {"jadwal": data}
+    if not isinstance(data, dict):
+        return hasil
+    for kunci in hasil:
+        for baris in data.get(kunci) or []:
+            valid = _baris_jadwal_valid(baris)
+            if valid:
+                hasil[kunci].append(valid)
     return hasil
 
 
-def format_jadwal():
+def save_jadwal_user(data, path=None):
+    """Simpan jadwal-user.json atomik (tmp + fsync + replace)."""
+    path = path or JADWAL_USER_PATH
+    isi = {
+        "jadwal": [{"jam": jam, "nama": nama}
+                   for jam, nama in data.get("jadwal") or []],
+        "sembunyi_bawaan": [list(baris) for baris in
+                            data.get("sembunyi_bawaan") or []],
+    }
+    tmp_path = path + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8") as fh:
+        json.dump(isi, fh, ensure_ascii=False, indent=2)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp_path, path)
+
+
+def semua_jadwal(path=None):
+    """Daftar gabungan bawaan + tambahan user, urut tampil /jadwal.
+
+    Tiap entri: {"jam", "nama", "sumber": "bawaan"/"tambahan",
+    "indeks_user": posisi di jadwal-user.json atau None}.
+    Jadwal bawaan yang sudah dihapus lewat /hapusjadwal
+    disembunyikan (dicatat di jadwal-user.json), jadi nomor di
+    /jadwal selalu cocok dengan yang benar-benar jalan.
+    """
+    data = load_jadwal_user(path)
+    sembunyi = {}
+    for baris in data["sembunyi_bawaan"]:
+        sembunyi[baris] = sembunyi.get(baris, 0) + 1
+    hasil = []
+    for baris in JADWAL:
+        valid = _baris_jadwal_valid(baris)
+        if not valid:
+            continue
+        if sembunyi.get(valid, 0) > 0:
+            sembunyi[valid] -= 1
+            continue
+        hasil.append({"jam": valid[0], "nama": valid[1],
+                      "sumber": "bawaan", "indeks_user": None})
+    for i, (jam, nama) in enumerate(data["jadwal"]):
+        hasil.append({"jam": jam, "nama": nama,
+                      "sumber": "tambahan", "indeks_user": i})
+    return hasil
+
+
+def jadwal_valid(jadwal=None, path=None):
+    """Daftar (jam, nama) yang jalan: bawaan + tambahan user.
+
+    Kalau jadwal diberikan eksplisit, cuma daftar itu yang
+    disaring (buat tes / pemakaian lama).
+    """
+    if jadwal is not None:
+        hasil = []
+        for baris in jadwal:
+            valid = _baris_jadwal_valid(baris)
+            if valid:
+                hasil.append(valid)
+        return hasil
+    return [(e["jam"], e["nama"]) for e in semua_jadwal(path)]
+
+
+def format_jadwal(path=None):
     baris = ["🕐 Jadwal rangkaian: %s"
              % ("NYALA" if jadwal_aktif() else "MATI")]
-    daftar = jadwal_valid()
+    daftar = semua_jadwal(path)
     if not daftar:
-        baris.append("Daftar JADWAL kosong/salah format. Edit "
-                     "di bot.py, contoh (\"05:30\", \"Moto g45\").")
-    for i, (jam, nama) in enumerate(daftar, 1):
-        baris.append("%d. %s -> %s" % (i, jam, nama))
+        baris.append("Belum ada jadwal. Tambah lewat Telegram: "
+                     "/tambahjadwal 04:16 Moto g45 atau tombol "
+                     "➕ Tambah Jadwal.")
+    for i, entri in enumerate(daftar, 1):
+        baris.append("%d. %s -> %s (%s)"
+                     % (i, entri["jam"], entri["nama"],
+                        entri["sumber"]))
     baris.append("\nLangkah: %s"
                  % " -> ".join(LANGKAH_RANGKAIAN))
+    baris.append("Tambah: /tambahjadwal JJ:MM Nama Profil")
+    baris.append("Hapus: /hapusjadwal <nomor di daftar ini>")
     baris.append("Matikan: /jadwalmati  Nyalakan: /jadwalnyala")
-    baris.append("Edit jam/nama di JADWAL dalam bot.py, "
-                 "simpan, kirim caption /update.")
     return "\n".join(baris)
 
 
 def do_jadwal(tg, chat_id):
     tg.send_message(chat_id, format_jadwal(),
                     reply_markup=main_menu_keyboard())
+
+
+def simpan_jadwal_baru(jam_teks, nama_profil, path=None):
+    """Validasi + simpan satu jadwal tambahan. (ok, pesan).
+
+    Jam harus JJ:MM valid, nama profil harus ada di Siluman
+    (disimpan pakai nama persisnya). Jadwal yang persis sama
+    dengan yang sudah ada ditolak biar tidak dobel.
+    """
+    jam = validasi_jam(jam_teks)
+    if jam is None:
+        return False, ("Jamnya salah bro, format JJ:MM jam "
+                       "00-23 menit 00-59, contoh 04:16.")
+    nama_teks = str(nama_profil or "").strip()
+    if not nama_teks:
+        return False, "Nama profilnya kosong bro, cek /profil."
+    try:
+        state = load_state()
+    except Exception as exc:
+        return False, "Gagal baca daftar profil: %s" % exc
+    profile, problem = find_profile(state["profiles"], nama_teks)
+    if profile is None:
+        return False, "Gagal: " + problem
+    nama = str(profile.get("name"))
+    if (jam, nama) in jadwal_valid(path=path):
+        return False, ("Jadwal %s -> %s sudah ada bro, "
+                       "tidak ditambah dobel." % (jam, nama))
+    data = load_jadwal_user(path)
+    data["jadwal"].append((jam, nama))
+    save_jadwal_user(data, path)
+    return True, "🕐 Jadwal ditambah: %s -> %s" % (jam, nama)
+
+
+def hapus_jadwal_nomor(nomor, path=None):
+    """Hapus jadwal nomor sekian dari daftar gabungan /jadwal.
+
+    Jadwal tambahan dihapus dari jadwal-user.json. Jadwal bawaan
+    disembunyikan persisten di file yang sama, jadi tetap hilang
+    walau bot restart, tanpa edit bot.py.
+    Kembalikan entri yang dihapus, atau None kalau nomor salah.
+    """
+    daftar = semua_jadwal(path)
+    if nomor is None or nomor < 1 or nomor > len(daftar):
+        return None
+    entri = daftar[nomor - 1]
+    data = load_jadwal_user(path)
+    if entri["sumber"] == "tambahan":
+        del data["jadwal"][entri["indeks_user"]]
+    else:
+        data["sembunyi_bawaan"].append((entri["jam"], entri["nama"]))
+    save_jadwal_user(data, path)
+    return entri
+
+
+def do_tambahjadwal(tg, chat_id, arg):
+    """Perintah /tambahjadwal JJ:MM Nama Profil."""
+    bagian = str(arg or "").strip().split(None, 1)
+    if len(bagian) < 2:
+        tg.send_message(
+            chat_id,
+            "Formatnya /tambahjadwal JJ:MM Nama Profil bro, "
+            "contoh: /tambahjadwal 04:16 Moto g45\n"
+            "Atau pencet tombol ➕ Tambah Jadwal, bot tanya "
+            "satu-satu.",
+            reply_markup=main_menu_keyboard())
+        return
+    ok, pesan = simpan_jadwal_baru(bagian[0], bagian[1])
+    tg.send_message(chat_id, pesan + ("\n\n" + format_jadwal()
+                                      if ok else ""),
+                    reply_markup=main_menu_keyboard())
+
+
+def do_hapusjadwal(tg, chat_id, arg):
+    """Perintah /hapusjadwal <nomor dari /jadwal>."""
+    nomor = parse_number_choice(arg)
+    if nomor is None:
+        tg.send_message(
+            chat_id,
+            "Formatnya /hapusjadwal <nomor> bro, nomornya "
+            "lihat di /jadwal. Contoh: /hapusjadwal 2",
+            reply_markup=main_menu_keyboard())
+        return
+    entri = hapus_jadwal_nomor(nomor)
+    if entri is None:
+        tg.send_message(
+            chat_id,
+            "Nomor %d tidak ada di daftar jadwal bro. "
+            "Lihat nomornya di /jadwal." % nomor,
+            reply_markup=main_menu_keyboard())
+        return
+    tg.send_message(
+        chat_id,
+        "🗑️ Jadwal dihapus: %s -> %s\n\n%s"
+        % (entri["jam"], entri["nama"], format_jadwal()),
+        reply_markup=main_menu_keyboard())
+
+
+def do_tambah_jadwal_mulai(tg, chat_id):
+    """Tombol ➕ Tambah Jadwal: bot tanya jam dulu."""
+    pending_tambah_jadwal[chat_id] = {"tahap": "jam"}
+    tg.send_message(
+        chat_id,
+        "➕ Tambah jadwal bro. Jam berapa? Ketik JJ:MM, "
+        "contoh 04:16.\nBatal: ketik batal.")
+
+
+def tampilkan_pilihan_profil_jadwal(tg, chat_id, jam):
+    """Sesudah jam valid: tombol pilihan nama profil."""
+    try:
+        state = load_state()
+    except Exception as exc:
+        pending_tambah_jadwal.pop(chat_id, None)
+        tg.send_message(chat_id, "Gagal baca daftar profil: %s" % exc,
+                        reply_markup=main_menu_keyboard())
+        return
+    rows = [[{"text": "👤 " + str(p.get("name")),
+              "callback_data": "jadwalprofil:" + str(p.get("id"))}]
+            for p in state["profiles"]]
+    rows.append([{"text": "❌ Batal",
+                  "callback_data": "aksi:bataljadwal"}])
+    tg.send_message(
+        chat_id,
+        "Jam %s oke bro. Profilnya yang mana? Pencet tombolnya, "
+        "atau ketik nama profilnya." % jam,
+        reply_markup={"inline_keyboard": rows})
+
+
+def selesaikan_tambah_jadwal(tg, chat_id, jam, nama_atau_id,
+                             pakai_id=False):
+    """Tahap terakhir tambah jadwal: validasi profil + simpan."""
+    pending_tambah_jadwal.pop(chat_id, None)
+    nama = nama_atau_id
+    if pakai_id:
+        try:
+            state = load_state()
+        except Exception as exc:
+            tg.send_message(chat_id,
+                            "Gagal baca daftar profil: %s" % exc,
+                            reply_markup=main_menu_keyboard())
+            return
+        profile = next((p for p in state["profiles"]
+                        if str(p.get("id")) == str(nama_atau_id)),
+                       None)
+        if profile is None:
+            tg.send_message(chat_id,
+                            "Profil itu sudah tidak ada bro, "
+                            "coba ➕ Tambah Jadwal lagi.",
+                            reply_markup=main_menu_keyboard())
+            return
+        nama = str(profile.get("name"))
+    ok, pesan = simpan_jadwal_baru(jam, nama)
+    tg.send_message(chat_id, pesan + ("\n\n" + format_jadwal()
+                                      if ok else ""),
+                    reply_markup=main_menu_keyboard())
+
+
+def handle_pending_tambah_jadwal(tg, chat_id, text):
+    """Balasan user di tengah proses ➕ Tambah Jadwal.
+
+    Kembalikan True kalau pesan ini bagian proses tambah jadwal
+    (sudah ditangani), False kalau bukan.
+    """
+    pending = pending_tambah_jadwal.get(chat_id)
+    if not pending:
+        return False
+    teks = str(text or "").strip()
+    if teks.lower() in ("batal", "/batal"):
+        pending_tambah_jadwal.pop(chat_id, None)
+        tg.send_message(chat_id, "Oke bro, tambah jadwal dibatalkan.",
+                        reply_markup=main_menu_keyboard())
+        return True
+    if teks.startswith("/") or teks.lower() == "menu":
+        # Perintah lain: batalkan prosesnya, perintah tetap jalan.
+        pending_tambah_jadwal.pop(chat_id, None)
+        return False
+    if pending.get("tahap") == "jam":
+        jam = validasi_jam(teks)
+        if jam is None:
+            tg.send_message(
+                chat_id,
+                "Jamnya salah bro, ketik JJ:MM jam 00-23 menit "
+                "00-59, contoh 04:16. Batal: ketik batal.")
+            return True
+        pending_tambah_jadwal[chat_id] = {"tahap": "profil",
+                                          "jam": jam}
+        tampilkan_pilihan_profil_jadwal(tg, chat_id, jam)
+        return True
+    if pending.get("tahap") == "profil":
+        # User ketik nama profil sendiri (bukan pencet tombol).
+        selesaikan_tambah_jadwal(tg, chat_id, pending.get("jam"),
+                                 teks)
+        return True
+    pending_tambah_jadwal.pop(chat_id, None)
+    return False
 
 
 def do_jadwal_set(tg, chat_id, aktif):
@@ -2570,15 +2900,22 @@ def jalankan_jadwal(tg, owner_id, jam, nama_profil):
         aksi_lock.release()
 
 
-def cek_jadwal_sekali(tg, owner_id, sekarang=None, path=None):
-    """Cek satu kali. Kembalikan daftar kunci jadwal yang jalan."""
+def cek_jadwal_sekali(tg, owner_id, sekarang=None, path=None,
+                      user_path=None):
+    """Cek satu kali. Kembalikan daftar kunci jadwal yang jalan.
+
+    Jadwal yang dicek gabungan bawaan + tambahan user dari
+    jadwal-user.json. Kunci anti dobel tanggal+jam+nama, jadi
+    jadwal tambahan yang sama persis dengan bawaan pun cuma
+    jalan sekali di menit itu.
+    """
     sekarang = sekarang or datetime.datetime.now()
     state = load_jadwal_state(path)
     if not state["aktif"]:
         return []
     jam_ini = sekarang.strftime("%H:%M")
     jalan = []
-    for jam, nama in jadwal_valid():
+    for jam, nama in jadwal_valid(path=user_path):
         if jam != jam_ini:
             continue
         kunci = "%s %s|%s" % (sekarang.strftime("%Y-%m-%d"),
@@ -2756,6 +3093,27 @@ def handle_callback(tg, callback, before_restart=None):
     callback_id = callback.get("id")
     chat_id = ((callback.get("message") or {}).get("chat") or {}).get("id")
     data = str(callback.get("data") or "")
+    if data.startswith("jadwalprofil:"):
+        # Tombol pilihan profil di proses ➕ Tambah Jadwal.
+        if chat_id is None:
+            if callback_id:
+                tg.answer_callback_query(callback_id,
+                                         "Pilihan tidak dikenal.")
+            return
+        pending = pending_tambah_jadwal.get(chat_id) or {}
+        if pending.get("tahap") != "profil" or not pending.get("jam"):
+            tg.answer_callback_query(callback_id,
+                                     "Mulai lagi dari ➕ Tambah Jadwal.")
+            tg.send_message(chat_id,
+                            "Proses tambah jadwalnya sudah lewat "
+                            "bro, pencet ➕ Tambah Jadwal lagi.",
+                            reply_markup=main_menu_keyboard())
+            return
+        tg.answer_callback_query(callback_id, "Profil dipilih...")
+        selesaikan_tambah_jadwal(tg, chat_id, pending["jam"],
+                                 data.split(":", 1)[1],
+                                 pakai_id=True)
+        return
     if data.startswith("menu:") or data.startswith("aksi:"):
         if chat_id is None:
             if callback_id:
@@ -2774,6 +3132,17 @@ def handle_callback(tg, callback, before_restart=None):
         if data == "menu:ganti":
             tg.answer_callback_query(callback_id, "👤 Ganti Profil.")
             show_ganti_choices(tg, chat_id)
+            return
+        if data == "aksi:tambahjadwal":
+            tg.answer_callback_query(callback_id, "➕ Tambah Jadwal...")
+            do_tambah_jadwal_mulai(tg, chat_id)
+            return
+        if data == "aksi:bataljadwal":
+            pending_tambah_jadwal.pop(chat_id, None)
+            tg.answer_callback_query(callback_id, "Dibatalkan.")
+            tg.send_message(chat_id,
+                            "Oke bro, tambah jadwal dibatalkan.",
+                            reply_markup=main_menu_keyboard())
             return
         if data == "aksi:updateonline":
             tg.answer_callback_query(callback_id, "🔄 Update Online...")
@@ -2874,6 +3243,11 @@ def handle_callback(tg, callback, before_restart=None):
 # sebelum baris terakhir "Perintah tidak dikenal".
 # Balas angka saja (tanpa /) artinya pilih nomor dari daftar /ganti.
 def handle_command(tg, chat_id, text, before_restart=None):
+    # Di tengah proses ➕ Tambah Jadwal, balasan user (jam / nama
+    # profil / batal) ditangani dulu. Perintah / lain membatalkan
+    # prosesnya lalu tetap dijalankan seperti biasa.
+    if handle_pending_tambah_jadwal(tg, chat_id, text):
+        return
     # Tombol [Menu] persisten di kiri bawah chat mengirim teks
     # "Menu" biasa (bukan perintah /), tampilkan menu utama lagi.
     if (text or "").strip().lower() == "menu":
@@ -3027,6 +3401,17 @@ def handle_command(tg, chat_id, text, before_restart=None):
         return
     if cmd == "jadwal":
         do_jadwal(tg, chat_id)
+        return
+    if cmd == "tambahjadwal":
+        # /tambahjadwal 04:16 Moto g45 -> jadwal tambahan persisten.
+        if arg.strip():
+            do_tambahjadwal(tg, chat_id, arg)
+        else:
+            do_tambah_jadwal_mulai(tg, chat_id)
+        return
+    if cmd == "hapusjadwal":
+        # /hapusjadwal 2 -> hapus nomor 2 dari daftar /jadwal.
+        do_hapusjadwal(tg, chat_id, arg)
         return
     if cmd == "jadwalmati":
         do_jadwal_set(tg, chat_id, False)
