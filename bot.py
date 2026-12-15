@@ -54,6 +54,13 @@
 #        dan hilang dari daftar /jadwal. Cari kata JADWAL.
 #  15. update online          <- tombol 🔄 Update Online, download
 #        bot.py dari update_url config.json. Cari updateonline.
+#  16. batch1 (2026-12-15)    <- /versi, tombol Stop Rangkaian
+#        (/stop) + laporan akhir, edit langkah dari Telegram
+#        (/langkah /editlangkah /tambahlangkah /hapuslangkah),
+#        rangkaian nama sendiri (/buatrangkaian, file
+#        langkah-<nama>.txt), gerakan geser/tahan/doubletap/
+#        back/home/recent, titik persen tap% dkk. Menu utama
+#        tetap 7 tombol. Cari kata VERSI_BOT / batch1.
 # Komentar diawali tanda #. Baris komentar tidak dijalankan Python,
 # jadi aman dibaca/ditambah. Hati-hati cuma sama baris tanpa #.
 
@@ -79,6 +86,10 @@ import xml.etree.ElementTree as ET
 # delay.json ada di
 # folder yang sama, jadi bot tetap jalan walau foldernya dipindah.
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+# Versi bot: tampil di /start dan /versi. Ini bukti update
+# benar-benar masuk di HP (bandingkan tulisan ini sesudah
+# pencet Update Online / kirim bot.py caption /update).
+VERSI_BOT = "2026-12-15-batch1"
 # config.json diisi user sendiri di HP: bot_token + owner_id.
 # Token tidak pernah ditulis di file ini dan tidak pernah dicetak.
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
@@ -107,12 +118,18 @@ LOG_JADWAL_PATH = os.path.join(BASE_DIR, "log-jadwal.txt")
 # langkah user. Kalau file-nya belum ada, bot membuatkan
 # contohnya sendiri. langkah.txt lama (sebelum ada 3 rangkaian)
 # otomatis disalin jadi langkah-masuk.txt sekali, isinya utuh.
-RANGKAIAN_NAMA = ("masuk", "gas", "turu")
+# Rangkaian bawaan yang selalu ada. Sejak batch1 user juga bisa
+# bikin rangkaian nama sendiri (/buatrangkaian <nama>): file-nya
+# langkah-<nama>.txt di folder bot, ditemukan otomatis dari
+# folder itu. Nama valid cuma huruf kecil/angka/-/_ (maks 32),
+# jadi tidak bisa keluar folder (../ dan slash ditolak).
+RANGKAIAN_BAWAAN = ("masuk", "gas", "turu")
+RANGKAIAN_NAMA = RANGKAIAN_BAWAAN  # nama lama, buat kompatibilitas
 RANGKAIAN_DEFAULT = "masuk"
 LANGKAH_PATH = os.path.join(BASE_DIR, "langkah.txt")  # file lama
 LANGKAH_PATHS = {
     nama: os.path.join(BASE_DIR, "langkah-%s.txt" % nama)
-    for nama in RANGKAIAN_NAMA
+    for nama in RANGKAIAN_BAWAAN
 }
 
 # Nama paket aplikasi. Ini alamat tetapnya, jangan diganti.
@@ -231,7 +248,8 @@ CEKPOIN_Y = 1918
 # ketimpa. Kalau file-nya belum ada, bot membuatkan contohnya
 # sendiri (Masuk, Presence). langkah.txt lama disalin sekali
 # jadi langkah-masuk.txt, editan lamamu tidak hilang.
-# Tombol ▶️ Jalan Rangkaian tanya dulu pilih masuk/gas/turu.
+# Tombol ▶️ Jalan Rangkaian tanya dulu pilih rangkaian
+# (masuk/gas/turu + nama sendiri dari /buatrangkaian).
 # Jadwal juga menyimpan pilihan rangkaiannya; jadwal lama
 # tanpa rangkaian dianggap rangkaian masuk.
 #
@@ -340,6 +358,22 @@ last_tandai = {}
 # {"tahap": "profil", "jam": "04:16", "tanggal": ...}.
 # tanggal None = tiap hari.
 pending_tambah_jadwal = {}
+# Proses edit langkah lewat Telegram per chat (/editlangkah):
+# bot nunggu pesan berikutnya berisi isi langkah baru banyak
+# baris, atau kata "batal". Terpisah dari pending tambah
+# jadwal di atas, dua proses tidak saling ganggu (mulai yang
+# satu membatalkan yang lain biar tidak ambigu).
+pending_edit_langkah = {}
+# Keadaan rangkaian yang lagi jalan (manual maupun jadwal):
+# event stop-nya + info nama/chat/sumber. Tombol Stop di pesan
+# mulai rangkaian dan perintah /stop menyalakan event ini;
+# mesin rangkaian mengeceknya di antara langkah dan selama
+# menunggu, jadi berhenti secepat mungkin tanpa memotong tap
+# yang sedang dieksekusi. Kosong = tidak ada rangkaian jalan.
+rangkaian_stop_event = None
+rangkaian_aktif_info = {}
+rangkaian_thread = None
+rangkaian_state_lock = threading.Lock()
 # Kunci pindah jadwal lewat ke log-jadwal.txt: thread penjaga
 # jam dan perintah /jadwal bisa membersihkan di saat yang sama,
 # kunci ini biar satu jadwal tidak tercatat dobel di log.
@@ -1073,6 +1107,67 @@ def tap_screen(x, y):
                            % (rc, err.strip()[:200]))
 
 
+def swipe_screen(x1, y1, x2, y2, durasi_ms=300):
+    """Geser layar dari titik 1 ke titik 2 (input swipe)."""
+    rc, _out, err = run_su(
+        "input swipe %d %d %d %d %d" % (x1, y1, x2, y2, durasi_ms))
+    if rc != 0:
+        raise RuntimeError("geser layar gagal (rc=%d) %s"
+                           % (rc, err.strip()[:200]))
+
+
+def longpress_screen(x, y, durasi_ms=600):
+    """Tahan titik itu: swipe dari titik ke titik yang sama."""
+    swipe_screen(x, y, x, y, durasi_ms)
+
+
+def doubletap_screen(x, y):
+    """Tap dua kali cepat di titik yang sama."""
+    tap_screen(x, y)
+    time.sleep(0.15)
+    tap_screen(x, y)
+
+
+def press_keyevent(kode):
+    """Tekan tombol sistem Android (back=4, home=3, recent=187)."""
+    rc, _out, err = run_su("input keyevent %d" % kode)
+    if rc != 0:
+        raise RuntimeError("keyevent %d gagal (rc=%d) %s"
+                           % (kode, rc, err.strip()[:200]))
+
+
+def titik_persen(persen_x, persen_y, ukuran=None):
+    """Persen layar (0-100) -> titik pixel (x, y).
+
+    Contoh tap% 50 62 = tengah layar agak ke bawah, di HP apa
+    pun. Dihitung dari ukuran layar asli (wm size), dibulatkan,
+    dan di-clamp biar tidak keluar layar (100% = pixel terakhir).
+    """
+    lebar, tinggi = ukuran or screen_size()
+    px = min(max(float(persen_x), 0.0), 100.0)
+    py = min(max(float(persen_y), 0.0), 100.0)
+    x = int(round(lebar * px / 100.0))
+    y = int(round(tinggi * py / 100.0))
+    return (min(max(x, 0), lebar - 1), min(max(y, 0), tinggi - 1))
+
+
+def parse_persen_arg(arg):
+    """Arg /tap% jadi (persen_x, persen_y) atau None kalau salah.
+
+    Contoh benar: /tap% 50 62. Persen harus 0-100.
+    """
+    bagian = (arg or "").replace(",", " ").split()
+    if len(bagian) != 2:
+        return None
+    try:
+        px, py = float(bagian[0]), float(bagian[1])
+    except ValueError:
+        return None
+    if not (0 <= px <= 100 and 0 <= py <= 100):
+        return None
+    return px, py
+
+
 def press_masuk():
     """Pencet tombol Masuk di layar login Worxspace.
 
@@ -1366,7 +1461,7 @@ def format_hasil_ocr(teks, kata=None):
 
 
 def tunggu_tulisan(kata, timeout=30, interval=2, baca=None,
-                   tidur=None, sekarang=None):
+                   tidur=None, sekarang=None, stop_event=None):
     """Tunggu sampai kata muncul di layar. Kembalikan True/False.
 
     Cara kerjanya: screenshot + OCR, cari katanya. Belum ketemu?
@@ -1385,13 +1480,18 @@ def tunggu_tulisan(kata, timeout=30, interval=2, baca=None,
     sekarang = sekarang or time.monotonic
     batas = sekarang() + timeout
     while True:
+        if stop_event is not None and stop_event.is_set():
+            return False  # distop user, pemanggil yang membedakan
         teks = baca()
         if cari_baris_tulisan(teks, kata):
             return True
         sisa = batas - sekarang()
         if sisa <= 0:
             return False
-        tidur(min(interval, sisa))
+        # Ada stop_event: tidur diiris pendek biar stop cepat
+        # terasa, tidak nunggu interval penuh.
+        tidur(min(interval, sisa, 0.25)
+              if stop_event is not None else min(interval, sisa))
 
 
 # --- Struktur: bot baca daftar tombol dari sistem -------------------
@@ -1986,8 +2086,8 @@ def do_update_online(tg, chat_id, before_restart=None, url=None,
 # juga biar muncul di menu. Tulisan "Bot kontrol Siluman", /profil,
 # /ganti, com.gamatechno.worxspace, owner_id di file ini adalah
 # penanda validasi /update: jangan dihapus, nanti update ditolak.
-MENU = ("Bot rangkaian Siluman\n\n"
-        "▶️ Jalan Rangkaian = pilih masuk/gas/turu, jalanin "
+MENU = ("Bot rangkaian Siluman\nVersi bot: " + VERSI_BOT + "\n\n"
+        "▶️ Jalan Rangkaian = pilih rangkaian, jalanin "
         "langkahnya sekarang.\n"
         "🕐 Jadwal = lihat jadwal jam + profil + rangkaian.\n"
         "➕ Tambah Jadwal = input jadwal lewat Telegram, "
@@ -1998,10 +2098,15 @@ MENU = ("Bot rangkaian Siluman\n\n"
         "⏸️ Jadwal Mati/Nyala = matikan/nyalakan jadwal.\n"
         "🔄 Update Online = download bot.py terbaru dari "
         "update_url config.json (raw GitHub sendiri).\n\n"
-        "Perintah teks: /rangkaian /jadwal /tambahjadwal "
+        "Perintah teks: /rangkaian /stop /jadwal /tambahjadwal "
         "/hapusjadwal /jadwalmati /jadwalnyala /profil /ganti "
-        "/screenshot /struktur /pencet /tap /tandai /ocr "
-        "/delay /bantuan /update /updateonline\n"
+        "/screenshot /struktur /pencet /tap /tap% /tandai /ocr "
+        "/delay /versi /bantuan /update /updateonline\n"
+        "Langkah dari Telegram: /langkah gas lihat isi, "
+        "/editlangkah gas ganti isi, /tambahlangkah gas "
+        "<baris> tambah, /hapuslangkah gas <nomor> hapus, "
+        "/buatrangkaian <nama> rangkaian baru. Rangkaian "
+        "jalan bisa distop tombol ⏹️ Stop Rangkaian / /stop.\n"
         "Tambah jadwal tiap hari: /tambahjadwal 04:16 "
         "Moto g45. Sekali: /tambahjadwal 2026-12-15 04:16 "
         "Moto g45. Pilih rangkaian: /tambahjadwal gas 04:16 "
@@ -2009,13 +2114,12 @@ MENU = ("Bot rangkaian Siluman\n\n"
         "/hapusjadwal <nomor dari /jadwal>. Jadwal sekali yang "
         "sudah lewat/sudah jalan pindah ke log-jadwal.txt, "
         "daftar /jadwal cuma yang belum lewat. Langkah diedit di "
-        "langkah-masuk.txt / langkah-gas.txt / langkah-turu.txt "
-        "di folder bot, tidak ketimpa update. "
+        "langkah-<nama>.txt di folder bot, tidak ketimpa update. "
         "Bot ini owner-only.")
 
 BANTUAN = (
     "Bantuan bot rangkaian Siluman\n\n"
-    "▶️ /rangkaian tanya pilih masuk/gas/turu dulu "
+    "▶️ /rangkaian tanya pilih rangkaian dulu "
     "(/rangkaian gas langsung jalan gas): bot buka "
     "Worxspace, tunggu tiap tombol muncul dan bisa dipencet "
     "(masih abu/disabled ditunggu sampai aktif/biru), pencet "
@@ -2051,21 +2155,41 @@ BANTUAN = (
     "nyalakan lagi. Statusnya tersimpan walau bot restart.\n"
     "Tidak ada jadwal contoh bawaan, daftar mulai kosong, "
     "isi sendiri lewat /tambahjadwal atau tombol ➕.\n"
-    "Edit langkah: ada 3 rangkaian masuk/gas/turu, buka file "
-    "langkah-masuk.txt / langkah-gas.txt / langkah-turu.txt "
-    "di folder bot pakai "
-    "MT Manager, satu baris satu perintah. Baris nama tombol "
+    "Edit langkah: rangkaian masuk/gas/turu + nama sendiri, "
+    "file-nya langkah-<nama>.txt di folder bot. Bisa diedit "
+    "dari Telegram (/langkah /editlangkah) atau MT Manager, "
+    "satu baris satu perintah. Baris nama tombol "
     "persis dari /struktur = pencet tombol itu. Baris "
     "tunggu 10 = diam 10 detik. Baris tunggu teks Presence = "
     "nunggu tulisan itu muncul (struktur/OCR, maks 60 detik; "
     "kalimat panjang ambil 1 kata khasnya saja). Baris "
     "tunggu teks 540 1845 Presence = nunggu kata di sekitar "
     "titik itu. Baris tap 540 1845 = klik titik itu. Baris "
-    "ketik Halo = nulis di kolom teks. "
+    "ketik Halo = nulis di kolom teks. Gerakan + persen "
+    "lihat di bawah. "
     "File langkah tidak ketimpa update bot; belum ada = bot "
     "buatkan contoh Masuk/Presence. langkah.txt lama disalin "
     "jadi langkah-masuk.txt. Jadwal lama tanpa rangkaian "
     "dianggap masuk.\n"
+    "⏹️ Rangkaian lagi jalan bisa distop: pencet tombol "
+    "Stop Rangkaian di pesan mulai, atau kirim /stop "
+    "(alias /berhenti). Laporan akhir selalu sebut berapa "
+    "langkah berhasil dari total dan berhenti/gagal di "
+    "langkah nomor berapa.\n"
+    "✏️ Edit langkah dari Telegram: /langkah [nama] lihat "
+    "isi bernomor, /editlangkah <nama> lalu kirim isi baru "
+    "banyak baris (ketik batal buat batal, file lama "
+    "disimpan .bak), /tambahlangkah <nama> <baris>, "
+    "/hapuslangkah <nama> <nomor> (nomor = nomor perintah "
+    "aktif di /langkah, komentar tidak dihitung). "
+    "/buatrangkaian <nama> bikin rangkaian nama sendiri "
+    "(huruf/angka/-/_ saja).\n"
+    "Gerakan di langkah: geser/swipe x1 y1 x2 y2 [ms], "
+    "tahan/longpress x y [ms], doubletap/tap2/2tap x y, "
+    "back/kembali, home/beranda, recent/terbaru. Titik "
+    "persen: tap% 50 62, geser% 50 80 50 30, tahan% dan "
+    "doubletap% juga bisa; perintah teks /tap% 50 62.\n"
+    "Versi bot: /versi (juga tampil di /start).\n"
     "👤 /ganti pilih profil manual, /profil lihat daftar. "
     "📸 /screenshot foto layar. Perintah bantu lain tetap "
     "ada: /struktur /pencet /tap /tandai /ocr /delay.\n"
@@ -2514,6 +2638,9 @@ def do_tandai_pilih(tg, chat_id, nomor):
 # yang sudah ada.
 
 # Isi contoh file langkah yang dibuat bot kalau belum ada.
+# Contoh ini cuma masuk ke file BARU; file langkah user yang
+# sudah ada tidak pernah ditimpa, jadi contoh format baru di
+# komentar bawah ini tidak mengubah langkah lama user.
 def langkah_contoh(nama_rangkaian):
     return (
         "# Langkah rangkaian %s, satu baris satu perintah.\n"
@@ -2527,6 +2654,17 @@ def langkah_contoh(nama_rangkaian):
         "# (tunggu text pakai x juga boleh, sama saja)\n"
         "# tap <x> <y> = klik titik itu, contoh: tap 540 1845\n"
         "# ketik <teks> = nulis di kolom teks, contoh: ketik Halo\n"
+        "# geser <x1> <y1> <x2> <y2> [durasi_ms] = geser layar,\n"
+        "# contoh: geser 540 1800 540 600 300 (swipe juga boleh)\n"
+        "# tahan <x> <y> [durasi_ms] = tekan lama titik itu,\n"
+        "# contoh: tahan 540 1200 800 (longpress juga boleh)\n"
+        "# doubletap <x> <y> = tap dua kali, contoh: doubletap 540 1200\n"
+        "# (tap2 / 2tap juga boleh)\n"
+        "# back / kembali, home / beranda, recent / terbaru =\n"
+        "# tombol sistem Android\n"
+        "# Titik persen layar (0-100, aman beda HP):\n"
+        "# tap%% 50 62, geser%% 50 80 50 30, tahan%% 50 62,\n"
+        "# doubletap%% 50 62\n"
         "# Baris diawali # dan baris kosong diabaikan.\n"
         "Masuk\n"
         "Presence\n" % nama_rangkaian)
@@ -2534,53 +2672,123 @@ def langkah_contoh(nama_rangkaian):
 
 LANGKAH_CONTOH = langkah_contoh(RANGKAIAN_DEFAULT)
 
+# Nama rangkaian yang tidak boleh dipakai: kata perintah/batal
+# biar tidak ambigu pas user ketik nama rangkaian di Telegram.
+RANGKAIAN_TERLARANG = frozenset((
+    "batal", "menu", "stop", "berhenti", "rangkaian", "jadwal",
+    "tambahjadwal", "hapusjadwal", "langkah", "editlangkah",
+    "tambahlangkah", "hapuslangkah", "buatrangkaian", "versi",
+    "start", "bantuan", "help", "update", "updateonline",
+))
+
+
+def nama_rangkaian_valid(nama):
+    """Nama rangkaian formatnya valid -> nama rapi, selain itu None.
+
+    Cuma huruf kecil/angka/-/_ , diawali huruf/angka, maks 32.
+    Slash, titik, spasi, ../ ditolak, jadi nama tidak bisa
+    keluar dari folder bot (path traversal).
+    """
+    teks = str(nama or "").strip().lower()
+    if not teks or len(teks) > 32:
+        return None
+    if teks in RANGKAIAN_TERLARANG:
+        return None
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", teks):
+        return None
+    return teks
+
 
 def normalisasi_rangkaian(nama):
-    """Nama rangkaian valid -> 'masuk'/'gas'/'turu', selain itu None.
+    """Nama rangkaian -> nama rapi, atau None kalau format salah.
 
     Kosong/None = rangkaian default masuk (jadwal lama yang
     belum menyimpan pilihan rangkaian dianggap masuk).
+    Ini cuma cek FORMAT nama; rangkaian beneran ada atau tidak
+    dicek rangkaian_ada() (bawaan selalu ada, nama sendiri
+    harus ada file langkah-<nama>.txt-nya).
     """
     teks = str(nama or "").strip().lower()
     if not teks:
         return RANGKAIAN_DEFAULT
-    return teks if teks in RANGKAIAN_NAMA else None
+    return nama_rangkaian_valid(teks)
 
 
 def path_langkah(nama_rangkaian=RANGKAIAN_DEFAULT):
     nama = normalisasi_rangkaian(nama_rangkaian)
     if nama is None:
-        raise ValueError("rangkaian tidak dikenal: %s "
-                         "(pilih masuk, gas, atau turu)"
-                         % nama_rangkaian)
-    return LANGKAH_PATHS[nama]
+        raise ValueError(
+            "nama rangkaian tidak valid: %s (huruf/angka/-/_ "
+            "saja, maks 32, tanpa spasi/slash)" % nama_rangkaian)
+    return os.path.join(BASE_DIR, "langkah-%s.txt" % nama)
+
+
+def rangkaian_ada(nama):
+    """True kalau rangkaian itu ada: bawaan, atau file-nya ada."""
+    nama = normalisasi_rangkaian(nama)
+    if nama is None:
+        return False
+    if nama in RANGKAIAN_BAWAAN:
+        return True
+    return os.path.exists(path_langkah(nama))
+
+
+def daftar_rangkaian():
+    """Semua nama rangkaian: masuk, gas, turu, lalu nama lain A-Z.
+
+    Nama lain ditemukan dari file langkah-<nama>.txt di folder
+    bot. File dengan nama tidak valid diabaikan.
+    """
+    hasil = list(RANGKAIAN_BAWAAN)
+    lain = []
+    try:
+        nama_file = os.listdir(BASE_DIR)
+    except OSError:
+        nama_file = []
+    for fn in nama_file:
+        cocok = re.fullmatch(r"langkah-(.+)\.txt", fn)
+        if not cocok:
+            continue
+        nama = nama_rangkaian_valid(cocok.group(1))
+        if nama and nama not in hasil and nama not in lain:
+            lain.append(nama)
+    return hasil + sorted(lain)
 
 
 def pastikan_file_langkah(nama_rangkaian=None):
-    """Buatkan file langkah yang belum ada. Kembalikan daftar path.
+    """Buatkan file langkah bawaan yang belum ada. Daftar path.
 
     nama_rangkaian None = ketiganya (masuk, gas, turu).
     File yang sudah ada TIDAK pernah ditimpa, jadi editan user
     aman dari update bot. Khusus masuk: kalau langkah.txt lama
     ada dan langkah-masuk.txt belum ada, isi lama disalin utuh
     jadi langkah-masuk.txt (migrasi sekali, file lama dibiarkan).
+    Rangkaian nama sendiri yang file-nya belum ada = ValueError
+    (bikin dulu pakai /buatrangkaian), bot tidak diam-diam
+    membuatkan lalu menjalankannya.
     """
     if nama_rangkaian is None:
-        nama_list = list(RANGKAIAN_NAMA)
+        nama_list = list(RANGKAIAN_BAWAAN)
     else:
         nama = normalisasi_rangkaian(nama_rangkaian)
         if nama is None:
-            raise ValueError("rangkaian tidak dikenal: %s "
-                             "(pilih masuk, gas, atau turu)"
-                             % nama_rangkaian)
+            raise ValueError(
+                "nama rangkaian tidak valid: %s (huruf/angka/-/_ "
+                "saja, maks 32, tanpa spasi/slash)"
+                % nama_rangkaian)
+        if nama not in RANGKAIAN_BAWAAN and \
+                not os.path.exists(path_langkah(nama)):
+            raise ValueError(
+                "rangkaian %s tidak ada, bikin dulu pakai "
+                "/buatrangkaian %s" % (nama, nama))
         nama_list = [nama]
     hasil = []
     for nama in nama_list:
-        path = LANGKAH_PATHS[nama]
+        path = path_langkah(nama)
         if not os.path.exists(path):
-            if nama == RANGKAIAN_DEFAULT and \
-                    os.path.exists(LANGKAH_PATH):
-                with open(LANGKAH_PATH, "r", encoding="utf-8",
+            lama = os.path.join(BASE_DIR, "langkah.txt")
+            if nama == RANGKAIAN_DEFAULT and os.path.exists(lama):
+                with open(lama, "r", encoding="utf-8",
                           errors="replace") as fh:
                     isi = fh.read()
             else:
@@ -2591,12 +2799,37 @@ def pastikan_file_langkah(nama_rangkaian=None):
     return hasil
 
 
+def buat_rangkaian(nama):
+    """Bikin rangkaian nama sendiri. Kembalikan (ok, pesan).
+
+    File contoh dibuat cuma kalau belum ada; yang sudah ada
+    tidak ditimpa.
+    """
+    rapi = nama_rangkaian_valid(nama)
+    if rapi is None:
+        return False, (
+            "Nama rangkaian \"%s\" tidak bisa bro. Pakai "
+            "huruf/angka/-/_ saja, maks 32, tanpa spasi/slash, "
+            "contoh: /buatrangkaian pagi" % str(nama or "").strip())
+    path = path_langkah(rapi)
+    if os.path.exists(path):
+        return False, ("Rangkaian %s sudah ada bro, file-nya "
+                       "langkah-%s.txt. Lihat isinya: /langkah %s"
+                       % (rapi, rapi, rapi))
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(langkah_contoh(rapi))
+    return True, ("✅ Rangkaian %s dibuat bro (langkah-%s.txt, "
+                  "isi contoh Masuk/Presence). Edit dari "
+                  "Telegram: /editlangkah %s, jalanin: "
+                  "/rangkaian %s" % (rapi, rapi, rapi, rapi))
+
+
 def baca_langkah(nama_rangkaian=RANGKAIAN_DEFAULT, path=None):
     """Baca file langkah satu rangkaian. Daftar baris perintahnya.
 
-    nama_rangkaian: "masuk" / "gas" / "turu" (kosong = masuk).
-    File belum ada = bot buatkan contohnya dulu (langkah.txt
-    lama disalin jadi langkah-masuk.txt), lalu baca isinya.
+    File bawaan belum ada = bot buatkan contohnya dulu
+    (langkah.txt lama disalin jadi langkah-masuk.txt), lalu
+    baca isinya. Rangkaian nama sendiri belum ada = ValueError.
     File sudah ada = isinya dipakai apa adanya, TIDAK pernah
     ditimpa bot. Baris kosong dan diawali # diabaikan.
     path eksplisit cuma buat tes / pemakaian lama: kalau
@@ -2619,35 +2852,303 @@ def baca_langkah(nama_rangkaian=RANGKAIAN_DEFAULT, path=None):
 
 
 def pilihan_rangkaian_keyboard(awalan="rangkaian"):
-    """Tombol pilih rangkaian masuk / gas / turu.
+    """Tombol pilih rangkaian: bawaan dulu, lalu nama sendiri.
 
-    awalan callback: "rangkaian" buat jalan manual,
-    "jadwalrangkaian" buat tahap terakhir tambah jadwal.
-    Ini bukan tombol menu utama baru, cuma pilihan sesudah
-    tombol ▶️ Jalan Rangkaian / ➕ Tambah Jadwal dipencet.
+    Disusun maks 3 tombol per baris biar tidak rame. Ini bukan
+    tombol menu utama baru, cuma pilihan sesudah tombol
+    ▶️ Jalan Rangkaian / ➕ Tambah Jadwal dipencet.
     """
-    return {"inline_keyboard": [
-        [{"text": "▶️ masuk", "callback_data": awalan + ":masuk"},
-         {"text": "▶️ gas", "callback_data": awalan + ":gas"},
-         {"text": "▶️ turu", "callback_data": awalan + ":turu"}],
-        [{"text": "❌ Batal",
-          "callback_data": "aksi:batalrangkaian"}],
-    ]}
+    rows = []
+    nama_list = daftar_rangkaian()
+    for i in range(0, len(nama_list), 3):
+        rows.append([{"text": "▶️ " + nama,
+                      "callback_data": awalan + ":" + nama}
+                     for nama in nama_list[i:i + 3]])
+    rows.append([{"text": "❌ Batal",
+                  "callback_data": "aksi:batalrangkaian"}])
+    return {"inline_keyboard": rows}
 
 
 def tampilkan_pilihan_rangkaian(tg, chat_id):
-    """Tombol ▶️ Jalan Rangkaian: tanya dulu masuk/gas/turu."""
+    """Tombol ▶️ Jalan Rangkaian: tanya dulu rangkaiannya."""
     try:
         pastikan_file_langkah()
     except OSError:
         pass  # gagal buat contoh dilaporkan pas rangkaian jalan
     tg.send_message(
         chat_id,
-        "▶️ Rangkaian yang mana bro? Pencet masuk, gas, "
-        "atau turu.\n"
-        "Langkahnya di langkah-masuk.txt / langkah-gas.txt / "
-        "langkah-turu.txt di folder bot.",
+        "▶️ Rangkaian yang mana bro? Pencet tombolnya: %s.\n"
+        "Langkahnya di langkah-<nama>.txt di folder bot. "
+        "Lihat/edit dari Telegram: /langkah <nama>."
+        % ", ".join(daftar_rangkaian()),
         reply_markup=pilihan_rangkaian_keyboard("rangkaian"))
+
+
+# --- Edit langkah dari Telegram -------------------------------------
+# Nomor di /langkah = nomor perintah AKTIF (komentar dan baris
+# kosong tidak dihitung), nomor yang sama dipakai
+# /hapuslangkah. Simpan selalu atomik + backup .bak dulu.
+
+CONTOH_BARIS_BENAR = (
+    "Masuk | tunggu 10 | tunggu teks Presence | "
+    "tunggu teks 540 1845 Presence | tap 540 1845 | "
+    "tap% 50 62 | ketik Halo semua | geser 540 1800 540 600 | "
+    "geser% 50 80 50 30 | tahan 540 1200 | doubletap 540 1200 | "
+    "back | home | recent")
+
+
+def validasi_baris_langkah(baris_list):
+    """Cek daftar baris aktif. (ok, pesan_salah).
+
+    Baris perintah yang formatnya salah ditolak dengan menyebut
+    baris persisnya + contoh bentuk yang benar. Baris selain
+    perintah dikenal dianggap nama tombol.
+    """
+    for baris in baris_list:
+        jenis, _nilai = parse_langkah(baris)
+        if jenis == "salah":
+            return False, (
+                "Baris \"%s\" formatnya salah bro, file tidak "
+                "diubah. Contoh bentuk yang benar: %s"
+                % (baris, CONTOH_BARIS_BENAR))
+    return True, ""
+
+
+def format_langkah_bernomor(nama):
+    """Isi langkah satu rangkaian, bernomor perintah aktif."""
+    langkah = baca_langkah(nama)
+    if not langkah:
+        return ("Langkah %s (langkah-%s.txt) masih kosong bro.\n"
+                "Tambah: /tambahlangkah %s Masuk, atau ganti "
+                "isi: /editlangkah %s" % (nama, nama, nama, nama))
+    baris = ["Langkah %s (langkah-%s.txt), %d perintah:"
+             % (nama, nama, len(langkah))]
+    for i, isi in enumerate(langkah, 1):
+        baris.append("%d. %s" % (i, isi))
+    baris.append("Nomor ini yang dipakai /hapuslangkah %s "
+                 "<nomor>. Tambah: /tambahlangkah %s <baris>. "
+                 "Ganti isi: /editlangkah %s."
+                 % (nama, nama, nama))
+    return "\n".join(baris)
+
+
+def _tulis_langkah_atomik(nama, teks):
+    """Tulis file langkah atomik, backup isi lama ke .bak dulu."""
+    path = path_langkah(nama)
+    if os.path.exists(path):
+        shutil.copyfile(path, path + ".bak")
+    tmp_path = path + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8") as fh:
+        fh.write(teks)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp_path, path)
+    return path
+
+
+def simpan_isi_langkah(nama, teks):
+    """Ganti seluruh isi langkah dari teks kiriman user. (ok, pesan)"""
+    rapi = normalisasi_rangkaian(nama)
+    if rapi is None or not rangkaian_ada(rapi):
+        return False, ("Rangkaian %s tidak ada bro. Yang ada: %s"
+                       % (nama, ", ".join(daftar_rangkaian())))
+    isi = str(teks or "").replace("\r\n", "\n").strip("\n")
+    aktif = [b.strip() for b in isi.splitlines()
+             if b.strip() and not b.strip().startswith("#")]
+    if not aktif:
+        return False, ("Isinya kosong bro, file tidak diubah. "
+                       "Kirim minimal satu baris perintah, atau "
+                       "ketik batal.")
+    ok, pesan = validasi_baris_langkah(aktif)
+    if not ok:
+        return False, pesan
+    _tulis_langkah_atomik(rapi, isi.rstrip() + "\n")
+    return True, ("✅ Langkah %s disimpan bro, isi lama "
+                  "dibackup jadi langkah-%s.txt.bak.\n\n%s"
+                  % (rapi, rapi, format_langkah_bernomor(rapi)))
+
+
+def tambah_baris_langkah(nama, baris_baru):
+    """Tambah satu baris perintah di akhir file. (ok, pesan)"""
+    rapi = normalisasi_rangkaian(nama)
+    if rapi is None or not rangkaian_ada(rapi):
+        return False, ("Rangkaian %s tidak ada bro. Yang ada: %s"
+                       % (nama, ", ".join(daftar_rangkaian())))
+    baris_baru = str(baris_baru or "").strip()
+    if not baris_baru:
+        return False, ("Barisnya kosong bro. Contoh: "
+                       "/tambahlangkah %s tunggu 10" % rapi)
+    ok, pesan = validasi_baris_langkah([baris_baru])
+    if not ok:
+        return False, pesan
+    path = pastikan_file_langkah(rapi)[0]
+    with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        isi = fh.read()
+    if isi and not isi.endswith("\n"):
+        isi += "\n"
+    _tulis_langkah_atomik(rapi, isi + baris_baru + "\n")
+    return True, ("✅ Baris ditambah ke langkah %s bro.\n\n%s"
+                  % (rapi, format_langkah_bernomor(rapi)))
+
+
+def hapus_baris_langkah(nama, nomor):
+    """Hapus perintah aktif nomor itu. Komentar tetap utuh."""
+    rapi = normalisasi_rangkaian(nama)
+    if rapi is None or not rangkaian_ada(rapi):
+        return False, ("Rangkaian %s tidak ada bro. Yang ada: %s"
+                       % (nama, ", ".join(daftar_rangkaian())))
+    path = pastikan_file_langkah(rapi)[0]
+    with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        mentah = fh.read().splitlines()
+    aktif_idx = [i for i, b in enumerate(mentah)
+                 if b.strip() and not b.strip().startswith("#")]
+    if nomor is None or nomor < 1 or nomor > len(aktif_idx):
+        return False, ("Nomor %s tidak ada bro, langkah %s ada "
+                       "%d perintah. Lihat nomornya: /langkah %s"
+                       % (nomor, rapi, len(aktif_idx), rapi))
+    terhapus = mentah[aktif_idx[nomor - 1]].strip()
+    del mentah[aktif_idx[nomor - 1]]
+    _tulis_langkah_atomik(
+        rapi, ("\n".join(mentah).rstrip() + "\n") if mentah else "")
+    return True, ("🗑️ Baris %d \"%s\" dihapus dari langkah %s "
+                  "bro.\n\n%s" % (nomor, terhapus, rapi,
+                                  format_langkah_bernomor(rapi)))
+
+
+def do_langkah(tg, chat_id, arg):
+    """/langkah [nama]: daftar rangkaian, atau isi bernomor."""
+    nama_teks = str(arg or "").strip()
+    if not nama_teks:
+        tg.send_message(
+            chat_id,
+            "Rangkaian yang ada bro: %s.\n"
+            "Lihat isi: /langkah gas. Edit: /editlangkah gas. "
+            "Baru: /buatrangkaian <nama>."
+            % ", ".join(daftar_rangkaian()),
+            reply_markup=main_menu_keyboard())
+        return
+    nama = normalisasi_rangkaian(nama_teks)
+    if nama is None or not rangkaian_ada(nama):
+        tg.send_message(
+            chat_id,
+            "Rangkaian %s tidak ada bro. Yang ada: %s. Bikin "
+            "baru: /buatrangkaian <nama>."
+            % (nama_teks, ", ".join(daftar_rangkaian())),
+            reply_markup=main_menu_keyboard())
+        return
+    try:
+        teks = format_langkah_bernomor(nama)
+    except (OSError, ValueError) as exc:
+        teks = "Baca langkah %s gagal: %s" % (nama, exc)
+    tg.send_message(chat_id, teks,
+                    reply_markup=main_menu_keyboard())
+
+
+def do_editlangkah_mulai(tg, chat_id, arg):
+    """/editlangkah <nama>: bot nunggu isi baru banyak baris."""
+    nama_teks = str(arg or "").strip()
+    nama = normalisasi_rangkaian(nama_teks)
+    if not nama_teks or nama is None or not rangkaian_ada(nama):
+        tg.send_message(
+            chat_id,
+            "Formatnya /editlangkah <nama> bro, contoh "
+            "/editlangkah gas. Rangkaian yang ada: %s"
+            % ", ".join(daftar_rangkaian()),
+            reply_markup=main_menu_keyboard())
+        return
+    # Satu proses pending saja biar tidak ambigu.
+    pending_tambah_jadwal.pop(chat_id, None)
+    pending_edit_langkah[chat_id] = {"nama": nama}
+    try:
+        isi_sekarang = format_langkah_bernomor(nama)
+    except (OSError, ValueError):
+        isi_sekarang = ""
+    tg.send_message(
+        chat_id,
+        "✏️ Edit langkah %s bro.\n%s\n\n"
+        "Kirim isi BARU-nya sebagai satu pesan banyak baris, "
+        "satu baris satu perintah. Contoh:\n"
+        "Masuk\ntunggu 10\ntunggu teks Presence\nPresence\n"
+        "Batal: ketik batal. Isi lama dibackup .bak."
+        % (nama, isi_sekarang))
+
+
+def handle_pending_edit_langkah(tg, chat_id, text):
+    """Pesan isi langkah baru sesudah /editlangkah. True=ditangani."""
+    pending = pending_edit_langkah.get(chat_id)
+    if not pending:
+        return False
+    teks = str(text or "")
+    if teks.strip().lower() in ("batal", "/batal"):
+        pending_edit_langkah.pop(chat_id, None)
+        tg.send_message(chat_id, "Oke bro, edit langkah dibatalkan, "
+                                 "file tidak berubah.",
+                        reply_markup=main_menu_keyboard())
+        return True
+    if teks.strip().startswith("/"):
+        # Perintah lain: batalkan edit, perintah tetap jalan.
+        pending_edit_langkah.pop(chat_id, None)
+        return False
+    ok, pesan = simpan_isi_langkah(pending.get("nama"), teks)
+    if ok:
+        pending_edit_langkah.pop(chat_id, None)
+    else:
+        pesan += ("\nKirim ulang isi yang benar, atau ketik "
+                  "batal.")
+    tg.send_message(chat_id, pesan,
+                    reply_markup=main_menu_keyboard())
+    return True
+
+
+def do_tambahlangkah(tg, chat_id, arg):
+    """/tambahlangkah <nama> <baris...>: tambah satu baris."""
+    bagian = str(arg or "").strip().split(None, 1)
+    if len(bagian) < 2:
+        tg.send_message(
+            chat_id,
+            "Formatnya /tambahlangkah <nama> <baris> bro, "
+            "contoh: /tambahlangkah gas tunggu 10",
+            reply_markup=main_menu_keyboard())
+        return
+    _ok, pesan = tambah_baris_langkah(bagian[0], bagian[1])
+    tg.send_message(chat_id, pesan,
+                    reply_markup=main_menu_keyboard())
+
+
+def do_hapuslangkah(tg, chat_id, arg):
+    """/hapuslangkah <nama> <nomor>: hapus perintah aktif itu."""
+    bagian = str(arg or "").strip().split()
+    if len(bagian) != 2 or parse_number_choice(bagian[1]) is None:
+        tg.send_message(
+            chat_id,
+            "Formatnya /hapuslangkah <nama> <nomor> bro, "
+            "contoh: /hapuslangkah gas 2. Nomornya lihat di "
+            "/langkah gas.",
+            reply_markup=main_menu_keyboard())
+        return
+    _ok, pesan = hapus_baris_langkah(
+        bagian[0], parse_number_choice(bagian[1]))
+    tg.send_message(chat_id, pesan,
+                    reply_markup=main_menu_keyboard())
+
+
+def do_buatrangkaian(tg, chat_id, arg):
+    """/buatrangkaian <nama>: rangkaian nama sendiri baru."""
+    nama = str(arg or "").strip()
+    if not nama or len(nama.split()) != 1:
+        tg.send_message(
+            chat_id,
+            "Formatnya /buatrangkaian <nama> bro, satu kata "
+            "huruf/angka/-/_ saja, contoh: /buatrangkaian pagi",
+            reply_markup=main_menu_keyboard())
+        return
+    try:
+        _ok, pesan = buat_rangkaian(nama)
+    except OSError as exc:
+        pesan = "Bikin rangkaian %s gagal: %s" % (nama, exc)
+    tg.send_message(chat_id, pesan,
+                    reply_markup=main_menu_keyboard())
+
 
 def parse_langkah(baris):
     """Satu baris file langkah -> (jenis, nilai).
@@ -2659,10 +3160,21 @@ def parse_langkah(baris):
                                           (540, 1845, "Presence"))
       ("tunggu text 540 1845 ..." juga boleh)
     - "tap 540 1845"                  -> ("tap", (540, 1845))
+    - "tap% 50 62"                    -> ("tap_persen", (50, 62))
+    - "geser 540 1800 540 600 [ms]"   -> ("geser", (x1,y1,x2,y2,ms))
+      ("swipe ..." juga boleh)
+    - "geser% 50 80 50 30 [ms]"       -> ("geser_persen", (...))
+    - "tahan 540 1200 [ms]"           -> ("tahan", (x, y, ms))
+      ("longpress ..." juga boleh), "tahan% 50 62" -> persen
+    - "doubletap 540 1200"            -> ("doubletap", (x, y))
+      ("tap2" / "2tap" / "double tap" juga boleh),
+      "doubletap% 50 62" -> persen
+    - "back"/"kembali", "home"/"beranda", "recent"/"terbaru"
+                                      -> ("keyevent", (kode, label))
     - "ketik Halo semua"              -> ("ketik", "Halo semua")
     - selain itu nama tombol         -> ("tombol", "Masuk")
-    Format tap/ketik salah -> ("salah", baris), rangkaian berhenti
-    jujur, tidak nebak.
+    Format perintah dikenal tapi salah -> ("salah", baris),
+    rangkaian berhenti jujur, tidak nebak.
     """
     teks = str(baris or "").strip()
     cocok = re.fullmatch(
@@ -2681,15 +3193,120 @@ def parse_langkah(baris):
         teks, re.IGNORECASE)
     if cocok:
         return "tunggu_detik", float(cocok.group(1).replace(",", "."))
+    if re.match(r"tunggu(\s|$)", teks, re.IGNORECASE):
+        return "salah", teks
+
+    def angka_ok(*nilai):
+        return all(0 <= v <= 10000 for v in nilai)
+
+    def persen_ok(*nilai):
+        return all(0 <= v <= 100 for v in nilai)
+
+    # --- titik persen: tap% / geser% / tahan% / doubletap% ---
+    cocok = re.fullmatch(
+        r"(tap|geser|swipe|tahan|longpress|doubletap|tap2|2tap)%"
+        r"\s+([0-9]+(?:\.[0-9]+)?)[ ,]+([0-9]+(?:\.[0-9]+)?)"
+        r"(?:[ ,]+([0-9]+(?:\.[0-9]+)?)[ ,]+"
+        r"([0-9]+(?:\.[0-9]+)?))?(?:\s+([0-9]+))?",
+        teks, re.IGNORECASE)
+    if cocok:
+        perintah = cocok.group(1).lower()
+        a, b = float(cocok.group(2)), float(cocok.group(3))
+        c = float(cocok.group(4)) if cocok.group(4) else None
+        d = float(cocok.group(5)) if cocok.group(5) else None
+        durasi = int(cocok.group(6)) if cocok.group(6) else None
+        if perintah == "tap":
+            if c is not None or durasi is not None or \
+                    not persen_ok(a, b):
+                return "salah", teks
+            return "tap_persen", (a, b)
+        if perintah in ("geser", "swipe"):
+            if c is None or not persen_ok(a, b, c, d):
+                return "salah", teks
+            durasi = 300 if durasi is None else durasi
+            if not 50 <= durasi <= 10000:
+                return "salah", teks
+            return "geser_persen", (a, b, c, d, durasi)
+        if perintah in ("tahan", "longpress"):
+            # tahan% x y [ms]: angka ketiga dibaca durasi, bukan
+            # titik kedua, jadi bentuk c/d tidak diterima di sini.
+            if c is not None or not persen_ok(a, b):
+                return "salah", teks
+            durasi = 600 if durasi is None else durasi
+            if not 100 <= durasi <= 10000:
+                return "salah", teks
+            return "tahan_persen", (a, b, durasi)
+        # doubletap% / tap2% / 2tap%
+        if c is not None or durasi is not None or \
+                not persen_ok(a, b):
+            return "salah", teks
+        return "doubletap_persen", (a, b)
+    if re.match(r"(tap|geser|swipe|tahan|longpress|doubletap|"
+                r"tap2|2tap)%", teks, re.IGNORECASE):
+        return "salah", teks
+
+    # --- gerakan titik pixel ---
+    cocok = re.fullmatch(
+        r"(?:geser|swipe)\s+([0-9]+)[ ,]+([0-9]+)[ ,]+"
+        r"([0-9]+)[ ,]+([0-9]+)(?:\s+([0-9]+))?",
+        teks, re.IGNORECASE)
+    if cocok:
+        x1, y1, x2, y2 = (int(cocok.group(i)) for i in range(1, 5))
+        durasi = int(cocok.group(5)) if cocok.group(5) else 300
+        if not angka_ok(x1, y1, x2, y2) or \
+                not 50 <= durasi <= 10000:
+            return "salah", teks
+        return "geser", (x1, y1, x2, y2, durasi)
+    if re.match(r"(geser|swipe)(\s|$)", teks, re.IGNORECASE):
+        return "salah", teks
+    cocok = re.fullmatch(
+        r"(?:tahan|longpress|tekan\s+lama)\s+([0-9]+)[ ,]+"
+        r"([0-9]+)(?:\s+([0-9]+))?",
+        teks, re.IGNORECASE)
+    if cocok:
+        x, y = int(cocok.group(1)), int(cocok.group(2))
+        durasi = int(cocok.group(3)) if cocok.group(3) else 600
+        if not angka_ok(x, y) or not 100 <= durasi <= 10000:
+            return "salah", teks
+        return "tahan", (x, y, durasi)
+    if re.match(r"(tahan|longpress|tekan\s+lama)(\s|$)",
+                teks, re.IGNORECASE):
+        return "salah", teks
+    cocok = re.fullmatch(
+        r"(?:doubletap|double\s+tap|tap2|2tap)\s+([0-9]+)[ ,]+"
+        r"([0-9]+)",
+        teks, re.IGNORECASE)
+    if cocok:
+        x, y = int(cocok.group(1)), int(cocok.group(2))
+        if not angka_ok(x, y):
+            return "salah", teks
+        return "doubletap", (x, y)
+    if re.match(r"(doubletap|double\s+tap|tap2|2tap)(\s|$)",
+                teks, re.IGNORECASE):
+        return "salah", teks
     cocok = re.fullmatch(
         r"tap\s+([0-9]+)[ ,]+([0-9]+)", teks, re.IGNORECASE)
     if cocok:
         x, y = int(cocok.group(1)), int(cocok.group(2))
-        if 0 <= x <= 10000 and 0 <= y <= 10000:
+        if angka_ok(x, y):
             return "tap", (x, y)
         return "salah", teks
     if re.match(r"tap(\s|$)", teks, re.IGNORECASE):
         return "salah", teks
+
+    # --- tombol sistem ---
+    tombol_sistem = {
+        "back": (4, "Back"), "kembali": (4, "Back"),
+        "home": (3, "Home"), "beranda": (3, "Home"),
+        "recent": (187, "Recent"), "recents": (187, "Recent"),
+        "terbaru": (187, "Recent"),
+    }
+    if teks.lower() in tombol_sistem:
+        return "keyevent", tombol_sistem[teks.lower()]
+    if re.match(r"(back|kembali|home|beranda|recent|recents|"
+                r"terbaru)\s+\S", teks, re.IGNORECASE):
+        return "salah", teks
+
     cocok = re.fullmatch(r"ketik\s+(.+)", teks, re.IGNORECASE)
     if cocok:
         return "ketik", cocok.group(1).strip()
@@ -2769,7 +3386,8 @@ def ketik_teks(teks, elemen=None, tap=None, run=None, tidur=None):
 
 def tunggu_teks_layar(kata, timeout=60, interval=3, baca=None,
                       baca_ocr=None, tidur=None, sekarang=None,
-                      titik=None, baca_ocr_area=None):
+                      titik=None, baca_ocr_area=None,
+                      stop_event=None):
     """Tunggu tulisan muncul di layar. True kalau muncul.
 
     Dicek dari struktur dulu (cepat + pasti), kalau belum ketemu
@@ -2785,6 +3403,8 @@ def tunggu_teks_layar(kata, timeout=60, interval=3, baca=None,
     sekarang = sekarang or time.monotonic
     batas = sekarang() + timeout
     while True:
+        if stop_event is not None and stop_event.is_set():
+            return False  # distop user, pemanggil membedakan
         try:
             elemen = baca()
             if titik:
@@ -2804,7 +3424,8 @@ def tunggu_teks_layar(kata, timeout=60, interval=3, baca=None,
         sisa = batas - sekarang()
         if sisa <= 0:
             return False
-        tidur(min(interval, sisa))
+        tidur(min(interval, sisa, 0.25)
+              if stop_event is not None else min(interval, sisa))
 
 
 def klasifikasi_warna(r, g, b):
@@ -2871,7 +3492,8 @@ def warna_tombol_biru(x, y, bounds=None, data=None):
 
 
 def tunggu_tombol_struktur(nama, timeout=60, interval=3, baca=None,
-                           warna=None, tidur=None, sekarang=None):
+                           warna=None, tidur=None, sekarang=None,
+                           stop_event=None):
     """Tunggu tombol bernama itu muncul DAN bisa dipencet.
 
     Elemennya atau None. Struktur dibaca ulang tiap interval
@@ -2897,6 +3519,8 @@ def tunggu_tombol_struktur(nama, timeout=60, interval=3, baca=None,
     error_terakhir = None
     pernah_kebaca = False
     while True:
+        if stop_event is not None and stop_event.is_set():
+            return None  # distop user, pemanggil membedakan
         try:
             elemen = baca()
         except StrukturError as exc:
@@ -2919,7 +3543,8 @@ def tunggu_tombol_struktur(nama, timeout=60, interval=3, baca=None,
             if not pernah_kebaca and error_terakhir is not None:
                 raise error_terakhir
             return None
-        tidur(min(interval, sisa))
+        tidur(min(interval, sisa, 0.25)
+              if stop_event is not None else min(interval, sisa))
 
 
 def _kirim_screenshot_rangkaian(tg, chat_id, caption):
@@ -2931,255 +3556,460 @@ def _kirim_screenshot_rangkaian(tg, chat_id, caption):
                         + "\nScreenshot gagal: %s" % exc)
 
 
+# --- Stop rangkaian --------------------------------------------------
+# Rangkaian manual jalan di thread pekerja, rangkaian jadwal di
+# thread penjaga jam; dua-duanya mendaftarkan event stop di sini
+# selagi jalan. Polling Telegram tetap bebas, jadi tombol Stop /
+# perintah /stop bisa masuk dan menyalakan event itu. Mesin
+# rangkaian mengecek event di antara langkah dan selama
+# menunggu (tidur diiris pendek), jadi berhenti secepat mungkin
+# tanpa memotong tap yang sedang dieksekusi.
+
+def stop_rangkaian_keyboard():
+    """Tombol Stop, cuma nempel di pesan mulai rangkaian.
+
+    Bukan tombol menu utama: menu utama tetap 7 tombol.
+    """
+    return {"inline_keyboard": [[
+        {"text": "⏹️ Stop Rangkaian",
+         "callback_data": "aksi:stoprangkaian"}]]}
+
+
+def _daftar_rangkaian_aktif(stop_event, nama, chat_id, sumber):
+    global rangkaian_stop_event
+    with rangkaian_state_lock:
+        rangkaian_stop_event = stop_event
+        rangkaian_aktif_info.clear()
+        rangkaian_aktif_info.update(
+            {"nama": nama, "chat_id": chat_id, "sumber": sumber})
+
+
+def _hapus_rangkaian_aktif(stop_event):
+    global rangkaian_stop_event
+    with rangkaian_state_lock:
+        if rangkaian_stop_event is stop_event:
+            rangkaian_stop_event = None
+            rangkaian_aktif_info.clear()
+
+
+def minta_stop_rangkaian(tg, chat_id):
+    """Tombol Stop / perintah /stop. True kalau ada yang distop."""
+    with rangkaian_state_lock:
+        event = rangkaian_stop_event
+        info = dict(rangkaian_aktif_info)
+    if event is None:
+        tg.send_message(
+            chat_id,
+            "Tidak ada rangkaian yang lagi jalan bro, jadi "
+            "tidak ada yang distop.")
+        return False
+    event.set()
+    tg.send_message(
+        chat_id,
+        "⏹️ Stop diminta bro, rangkaian %s berhenti di titik "
+        "aman berikutnya. Laporan akhirnya menyusul."
+        % info.get("nama", "?"))
+    return True
+
+
+def _tidur_cek_stop(detik, stop_event=None):
+    """Tidur, tapi bangun cepat kalau stop diminta.
+
+    Kembalikan True kalau berhenti karena stop, False kalau
+    tidurnya selesai normal.
+    """
+    if detik <= 0:
+        return bool(stop_event is not None and stop_event.is_set())
+    if stop_event is None:
+        time.sleep(detik)
+        return False
+    # Event.wait bangun sendiri pas stop dinyalakan.
+    return bool(stop_event.wait(detik))
+
+
 def _do_rangkaian_isi(tg, chat_id, langkah=None,
-                      nama_rangkaian=RANGKAIAN_DEFAULT):
+                      nama_rangkaian=RANGKAIAN_DEFAULT,
+                      stop_event=None, sumber="manual"):
     """Jalankan satu rangkaian berurutan, lapor tiap langkah.
 
     Langkah dibaca dari langkah-<nama>.txt di folder bot
-    (masuk/gas/turu; belum ada = bot buatkan contohnya).
-    Buka Worxspace dulu (izin
-    otomatis lewat open_worxspace), lalu tiap baris dijalankan:
-    nama tombol ditunggu muncul + bisa dipencet (enabled, tidak
-    abu) maks 60 detik dicek tiap 3 detik, "tunggu <detik>" diam
-    menunggu, "tunggu teks <tulisan>" nunggu tulisan muncul di
-    struktur/OCR maks 60 detik (satu kata dari kalimat panjang
-    cukup, pencarian lentur), "tunggu teks <x> <y> <kata>"
-    nunggu kata di sekitar titik, "tap <x> <y>" klik titik,
-    "ketik <teks>" nulis di kolom teks. Gagal di satu langkah
-    = berhenti
-    jujur + screenshot, langkah sisanya tidak dijalankan.
+    (masuk/gas/turu atau nama sendiri; bawaan belum ada = bot
+    buatkan contohnya). Buka Worxspace dulu (izin otomatis
+    lewat open_worxspace), lalu tiap baris dijalankan: nama
+    tombol ditunggu muncul + bisa dipencet (enabled, tidak
+    abu) maks 60 detik, "tunggu <detik>" diam menunggu,
+    "tunggu teks <tulisan>" nunggu tulisan muncul di
+    struktur/OCR maks 60 detik, "tap x y" / "tap% x y" klik
+    titik, geser/tahan/doubletap/back/home/recent gerakan,
+    "ketik <teks>" nulis di kolom teks.
+
+    Stop (tombol Stop / /stop) dicek di antara langkah dan
+    selama menunggu. Laporan akhir SELALU jelas: rangkaian
+    apa, berapa langkah berhasil dari total, selesai /
+    berhenti / gagal di langkah nomor berapa + isi barisnya,
+    screenshot akhir, lalu menu utama lagi.
+    Kembalikan dict hasil {"status", "berhasil", "total",
+    "langkah", "baris"} buat pemanggil (jadwal/log/tes).
     """
     nama_rangkaian = (normalisasi_rangkaian(nama_rangkaian)
                       or RANGKAIAN_DEFAULT)
     nama_file = "langkah-%s.txt" % nama_rangkaian
+
+    def laporan(status, berhasil, total, nomor=None, baris=None,
+                alasan=""):
+        if status == "selesai":
+            kepala = "✅ Rangkaian %s SELESAI bro" % nama_rangkaian
+        elif status == "berhenti":
+            kepala = "⏹️ Rangkaian %s BERHENTI (distop) bro" \
+                % nama_rangkaian
+        else:
+            kepala = "❌ Rangkaian %s GAGAL bro" % nama_rangkaian
+        teks = "%s: %d dari %d langkah berhasil." \
+            % (kepala, berhasil, total)
+        if nomor is not None:
+            teks += " Berhenti di langkah %d" % nomor
+            if baris:
+                teks += " \"%s\"" % baris
+            teks += "."
+        if alasan:
+            teks += " " + alasan
+        teks += " Ini screenshot akhirnya."
+        _kirim_screenshot_rangkaian(tg, chat_id, teks)
+        show_control_menu(tg, chat_id)
+        return {"status": status, "berhasil": berhasil,
+                "total": total, "langkah": nomor, "baris": baris}
+
     if langkah is None:
         try:
             langkah = baca_langkah(nama_rangkaian)
         except (OSError, ValueError) as exc:
-            tg.send_message(chat_id, "Baca %s gagal: %s. "
-                                     "Rangkaian berhenti."
-                            % (nama_file, exc))
-            show_control_menu(tg, chat_id)
-            return
+            return laporan(
+                "gagal", 0, 0,
+                alasan="Baca %s gagal: %s." % (nama_file, exc))
     langkah = [str(n).strip() for n in (langkah or [])
                if str(n).strip() and not str(n).strip().startswith("#")]
+    total = len(langkah)
     if not langkah:
-        tg.send_message(
-            chat_id,
-            "%s masih kosong bro. Edit file %s "
-            "di folder bot pakai MT Manager: satu baris satu "
-            "perintah, contoh baris pertama Masuk, baris kedua "
-            "Presence. Bisa juga baris tunggu 10 atau "
-            "tunggu teks Presence." % (nama_file, nama_file))
-        show_control_menu(tg, chat_id)
-        return
+        return laporan(
+            "gagal", 0, 0,
+            alasan="%s masih kosong. Edit dari Telegram: "
+                   "/editlangkah %s, atau /tambahlangkah %s Masuk."
+                   % (nama_file, nama_rangkaian, nama_rangkaian))
     tg.send_message(
         chat_id,
-        "Rangkaian %s mulai bro, %d langkah: %s"
-        % (nama_rangkaian, len(langkah), " -> ".join(langkah)))
+        "▶️ Rangkaian %s mulai bro, %d langkah: %s\n"
+        "Mau berhenti di tengah? Pencet tombol Stop ini "
+        "atau kirim /stop."
+        % (nama_rangkaian, total, " -> ".join(langkah)),
+        reply_markup=stop_rangkaian_keyboard())
+    if stop_event is not None and stop_event.is_set():
+        return laporan("berhenti", 0, total, nomor=1,
+                       baris=langkah[0],
+                       alasan="Distop sebelum mulai.")
     wake_screen()
     try:
         open_worxspace()
     except Exception as exc:
-        tg.send_message(chat_id, "Buka Worxspace gagal: %s. "
-                                 "Rangkaian berhenti." % exc)
-        show_control_menu(tg, chat_id)
-        return
+        return laporan("gagal", 0, total, nomor=1,
+                       baris=langkah[0],
+                       alasan="Buka Worxspace gagal: %s." % exc)
+    berhasil = 0
     for nomor, baris in enumerate(langkah, 1):
+        if stop_event is not None and stop_event.is_set():
+            return laporan("berhenti", berhasil, total,
+                           nomor=nomor, baris=baris,
+                           alasan="Distop sebelum langkah ini.")
         jenis, nilai = parse_langkah(baris)
+
+        def jeda_antar_langkah():
+            """Jeda 2 detik antar langkah, bisa distop.
+
+            Kembalikan laporan berhenti kalau stop diminta
+            selama jeda, selain itu None (lanjut).
+            """
+            if nomor < total and _tidur_cek_stop(2, stop_event):
+                return laporan(
+                    "berhenti", berhasil, total, nomor=nomor + 1,
+                    baris=langkah[nomor],
+                    alasan="Distop sesudah langkah %d." % nomor)
+            return None
+
+        if jenis == "salah":
+            return laporan(
+                "gagal", berhasil, total, nomor=nomor, baris=baris,
+                alasan="Format barisnya salah. Contoh benar: %s."
+                       % CONTOH_BARIS_BENAR)
         if jenis == "tunggu_detik":
             tg.send_message(
                 chat_id,
                 "Langkah %d/%d: tunggu %g detik..."
-                % (nomor, len(langkah), nilai))
-            if nilai > 0:
-                time.sleep(nilai)
+                % (nomor, total, nilai))
+            if _tidur_cek_stop(nilai, stop_event):
+                return laporan(
+                    "berhenti", berhasil, total, nomor=nomor,
+                    baris=baris,
+                    alasan="Distop selagi menunggu.")
+            berhasil += 1
+            tg.send_message(
+                chat_id,
+                "Langkah %d/%d beres: tunggu %g detik selesai."
+                % (nomor, total, nilai))
             continue
-        if jenis == "salah":
-            _kirim_screenshot_rangkaian(
-                tg, chat_id,
-                'Langkah %d "%s" formatnya salah bro. Contoh '
-                "benar: tap 540 1845, ketik Halo semua, "
-                "tunggu teks Presence, tunggu teks 540 1845 "
-                "Presence. Rangkaian berhenti, langkah sisanya "
-                "tidak jalan." % (nomor, nilai))
-            show_control_menu(tg, chat_id)
-            return
-        if jenis == "tap":
-            x, y = nilai
-            tg.send_message(
-                chat_id,
-                "Langkah %d/%d: klik titik (%d, %d)..."
-                % (nomor, len(langkah), x, y))
+        if jenis in ("tap", "tap_persen", "geser", "geser_persen",
+                     "tahan", "tahan_persen", "doubletap",
+                     "doubletap_persen", "keyevent"):
+            # Gerakan langsung: titik pixel, titik persen,
+            # geser/tahan/doubletap, tombol sistem.
             try:
-                tap_screen(x, y)
+                if jenis == "tap":
+                    x, y = nilai
+                    label = "klik titik (%d, %d)" % (x, y)
+                    tg.send_message(
+                        chat_id, "Langkah %d/%d: %s..."
+                        % (nomor, total, label))
+                    tap_screen(x, y)
+                elif jenis == "tap_persen":
+                    x, y = titik_persen(nilai[0], nilai[1])
+                    label = ("klik tap%% %g %g di titik (%d, %d)"
+                             % (nilai[0], nilai[1], x, y))
+                    tg.send_message(
+                        chat_id, "Langkah %d/%d: %s..."
+                        % (nomor, total, label))
+                    tap_screen(x, y)
+                elif jenis in ("geser", "geser_persen"):
+                    if jenis == "geser_persen":
+                        x1, y1 = titik_persen(nilai[0], nilai[1])
+                        x2, y2 = titik_persen(nilai[2], nilai[3])
+                        label = ("geser%% %g %g ke %g %g "
+                                 "((%d, %d) ke (%d, %d))"
+                                 % (nilai[0], nilai[1], nilai[2],
+                                    nilai[3], x1, y1, x2, y2))
+                    else:
+                        x1, y1, x2, y2 = nilai[:4]
+                        label = ("geser (%d, %d) ke (%d, %d)"
+                                 % (x1, y1, x2, y2))
+                    tg.send_message(
+                        chat_id, "Langkah %d/%d: %s..."
+                        % (nomor, total, label))
+                    swipe_screen(x1, y1, x2, y2, nilai[4])
+                elif jenis in ("tahan", "tahan_persen"):
+                    if jenis == "tahan_persen":
+                        x, y = titik_persen(nilai[0], nilai[1])
+                        label = ("tahan%% %g %g di titik (%d, %d) "
+                                 "%d ms" % (nilai[0], nilai[1],
+                                            x, y, nilai[2]))
+                    else:
+                        x, y = nilai[0], nilai[1]
+                        label = ("tahan titik (%d, %d) %d ms"
+                                 % (x, y, nilai[2]))
+                    tg.send_message(
+                        chat_id, "Langkah %d/%d: %s..."
+                        % (nomor, total, label))
+                    longpress_screen(x, y, nilai[2])
+                elif jenis in ("doubletap", "doubletap_persen"):
+                    if jenis == "doubletap_persen":
+                        x, y = titik_persen(nilai[0], nilai[1])
+                        label = ("doubletap%% %g %g di titik "
+                                 "(%d, %d)"
+                                 % (nilai[0], nilai[1], x, y))
+                    else:
+                        x, y = nilai
+                        label = "doubletap titik (%d, %d)" % (x, y)
+                    tg.send_message(
+                        chat_id, "Langkah %d/%d: %s..."
+                        % (nomor, total, label))
+                    doubletap_screen(x, y)
+                else:  # keyevent back/home/recent
+                    label = "tombol %s" % nilai[1]
+                    tg.send_message(
+                        chat_id, "Langkah %d/%d: pencet %s..."
+                        % (nomor, total, label))
+                    press_keyevent(nilai[0])
             except Exception as exc:
-                _kirim_screenshot_rangkaian(
-                    tg, chat_id,
-                    "Langkah %d tap (%d, %d) gagal: %s. "
-                    "Rangkaian berhenti." % (nomor, x, y, exc))
-                show_control_menu(tg, chat_id)
-                return
+                return laporan(
+                    "gagal", berhasil, total, nomor=nomor,
+                    baris=baris,
+                    alasan="Gerakan \"%s\" gagal: %s." % (baris, exc))
+            berhasil += 1
             tg.send_message(
                 chat_id,
-                "Langkah %d/%d beres: titik (%d, %d) diklik."
-                % (nomor, len(langkah), x, y))
-            if nomor < len(langkah):
-                time.sleep(2)
+                "Langkah %d/%d beres: %s." % (nomor, total, label))
+            berhenti = jeda_antar_langkah()
+            if berhenti is not None:
+                return berhenti
             continue
         if jenis == "ketik":
             tg.send_message(
                 chat_id,
                 'Langkah %d/%d: nulis "%s" di kolom teks...'
-                % (nomor, len(langkah), nilai))
+                % (nomor, total, nilai))
             try:
                 kolom = ketik_teks(nilai)
             except Exception as exc:
-                _kirim_screenshot_rangkaian(
-                    tg, chat_id,
-                    "Langkah %d ketik gagal: %s Rangkaian "
-                    "berhenti di sini, langkah sisanya tidak "
-                    "jalan." % (nomor, exc))
-                show_control_menu(tg, chat_id)
-                return
+                return laporan(
+                    "gagal", berhasil, total, nomor=nomor,
+                    baris=baris,
+                    alasan="Ketik gagal: %s" % exc)
             x, y = kolom["tengah"]
+            berhasil += 1
             tg.send_message(
                 chat_id,
                 'Langkah %d/%d beres: "%s" diketik di kolom '
-                "(%d, %d)." % (nomor, len(langkah), nilai, x, y))
-            if nomor < len(langkah):
-                time.sleep(2)
+                "(%d, %d)." % (nomor, total, nilai, x, y))
+            berhenti = jeda_antar_langkah()
+            if berhenti is not None:
+                return berhenti
             continue
-        if jenis == "tunggu_teks_titik":
-            x, y, kata = nilai
+        if jenis in ("tunggu_teks", "tunggu_teks_titik"):
+            if jenis == "tunggu_teks_titik":
+                x, y, kata = nilai
+                titik = (x, y)
+                where = " di sekitar titik (%d, %d)" % (x, y)
+            else:
+                kata = nilai
+                titik = None
+                where = ""
             tg.send_message(
                 chat_id,
-                'Langkah %d/%d: nunggu tulisan "%s" di sekitar '
-                "titik (%d, %d) (maks 60 detik)..."
-                % (nomor, len(langkah), kata, x, y))
-            if not tunggu_teks_layar(kata, timeout=60, interval=3,
-                                     titik=(x, y)):
-                _kirim_screenshot_rangkaian(
-                    tg, chat_id,
-                    'Langkah %d: tulisan "%s" di sekitar titik '
-                    "(%d, %d) TIDAK muncul-muncul dalam 60 detik. "
-                    "Rangkaian berhenti di sini, langkah sisanya "
-                    "tidak jalan." % (nomor, kata, x, y))
-                show_control_menu(tg, chat_id)
-                return
+                'Langkah %d/%d: nunggu tulisan "%s"%s muncul '
+                "(maks 60 detik)..." % (nomor, total, kata, where))
+            ketemu = tunggu_teks_layar(
+                kata, timeout=60, interval=3, titik=titik,
+                stop_event=stop_event)
+            if stop_event is not None and stop_event.is_set():
+                return laporan(
+                    "berhenti", berhasil, total, nomor=nomor,
+                    baris=baris,
+                    alasan="Distop selagi nunggu tulisan.")
+            if not ketemu:
+                return laporan(
+                    "gagal", berhasil, total, nomor=nomor,
+                    baris=baris,
+                    alasan='Tulisan "%s"%s TIDAK muncul-muncul '
+                           "dalam 60 detik. Cek tulisannya di %s, "
+                           "samakan dengan yang di layar."
+                           % (kata, where, nama_file))
+            berhasil += 1
             tg.send_message(
                 chat_id,
-                'Langkah %d/%d beres: tulisan "%s" sudah muncul '
-                "di sekitar titik (%d, %d)."
-                % (nomor, len(langkah), kata, x, y))
+                'Langkah %d/%d beres: tulisan "%s" sudah muncul%s.'
+                % (nomor, total, kata, where))
             continue
-        if jenis == "tunggu_teks":
-            tg.send_message(
-                chat_id,
-                'Langkah %d/%d: nunggu tulisan "%s" muncul '
-                "(maks 60 detik)..." % (nomor, len(langkah), nilai))
-            if not tunggu_teks_layar(nilai, timeout=60, interval=3):
-                _kirim_screenshot_rangkaian(
-                    tg, chat_id,
-                    'Langkah %d: tulisan "%s" TIDAK muncul-muncul '
-                    "dalam 60 detik. Rangkaian berhenti di sini, "
-                    "langkah sisanya tidak jalan. Cek tulisannya "
-                    "di %s, samakan dengan yang di layar."
-                    % (nomor, nilai, nama_file))
-                show_control_menu(tg, chat_id)
-                return
-            tg.send_message(
-                chat_id,
-                'Langkah %d/%d beres: tulisan "%s" sudah muncul.'
-                % (nomor, len(langkah), nilai))
-            continue
+        # Sisanya: nama tombol dari struktur.
         nama = nilai
         tg.send_message(
             chat_id,
             'Langkah %d/%d: nunggu tombol "%s" muncul dan bisa '
             "dipencet (maks 60 detik, Worxspace loading lama / "
             "tombol masih abu ditunggu)..."
-            % (nomor, len(langkah), nama))
+            % (nomor, total, nama))
         try:
-            ketemu = tunggu_tombol_struktur(nama, timeout=60,
-                                            interval=3)
+            ketemu = tunggu_tombol_struktur(
+                nama, timeout=60, interval=3,
+                stop_event=stop_event)
         except StrukturError as exc:
-            _kirim_screenshot_rangkaian(
-                tg, chat_id,
-                'Langkah %d "%s": baca struktur tetap gagal '
-                "sesudah dicoba berulang 60 detik (%s). "
-                "Rangkaian berhenti di sini, langkah sisanya "
-                "tidak jalan." % (nomor, nama, exc))
-            show_control_menu(tg, chat_id)
-            return
+            if stop_event is not None and stop_event.is_set():
+                return laporan(
+                    "berhenti", berhasil, total, nomor=nomor,
+                    baris=baris,
+                    alasan="Distop selagi nunggu tombol.")
+            return laporan(
+                "gagal", berhasil, total, nomor=nomor, baris=baris,
+                alasan="Baca struktur tetap gagal sesudah "
+                       "dicoba berulang 60 detik (%s)." % exc)
+        if stop_event is not None and stop_event.is_set():
+            return laporan(
+                "berhenti", berhasil, total, nomor=nomor,
+                baris=baris,
+                alasan="Distop selagi nunggu tombol.")
         if ketemu is None:
-            _kirim_screenshot_rangkaian(
-                tg, chat_id,
-                'Langkah %d "%s" TIDAK muncul / belum bisa '
-                "dipencet (masih abu) dalam 60 detik. Rangkaian "
-                "berhenti di sini, tidak ada yang dipencet di "
-                "langkah ini. Cek nama tombolnya pakai /struktur, "
-                "samakan dengan %s." % (nomor, nama, nama_file))
-            show_control_menu(tg, chat_id)
-            return
+            return laporan(
+                "gagal", berhasil, total, nomor=nomor, baris=baris,
+                alasan='Tombol "%s" TIDAK muncul / belum bisa '
+                       "dipencet (masih abu) dalam 60 detik, "
+                       "tidak ada yang dipencet di langkah ini. "
+                       "Cek nama tombolnya pakai /struktur, "
+                       "samakan dengan %s." % (nama, nama_file))
         x, y = ketemu["tengah"]
         try:
             tap_screen(x, y)
         except Exception as exc:
-            _kirim_screenshot_rangkaian(
-                tg, chat_id,
-                'Langkah %d "%s" ketemu di (%d, %d) tapi tap '
-                "gagal: %s. Rangkaian berhenti."
-                % (nomor, nama, x, y, exc))
-            show_control_menu(tg, chat_id)
-            return
+            return laporan(
+                "gagal", berhasil, total, nomor=nomor, baris=baris,
+                alasan='Tombol "%s" ketemu di (%d, %d) tapi tap '
+                       "gagal: %s." % (nama, x, y, exc))
+        berhasil += 1
         tg.send_message(
             chat_id,
             'Langkah %d/%d beres: "%s" dipencet di (%d, %d).'
-            % (nomor, len(langkah), ketemu["tulisan"], x, y))
-        if nomor < len(langkah):
-            # Kasih waktu layar berganti sebelum cari tombol
-            # berikutnya, biar tidak baca layar lama.
-            time.sleep(2)
+            % (nomor, total, ketemu["tulisan"], x, y))
+        berhenti = jeda_antar_langkah()
+        if berhenti is not None:
+            return berhenti
+    # Semua langkah beres: jeda screenshot seperti biasa.
+    # Stop di titik ini tidak mengubah hasil, memang sudah selesai.
     time.sleep(get_screenshot_delay())
-    _kirim_screenshot_rangkaian(
-        tg, chat_id,
-        "Rangkaian %s selesai bro, %d langkah semua jalan. "
-        "Ini hasil akhirnya." % (nama_rangkaian, len(langkah)))
-    show_control_menu(tg, chat_id)
-
+    return laporan("selesai", berhasil, total)
 
 
 def do_rangkaian(tg, chat_id, langkah=None, nama_rangkaian=None):
-    """Rangkaian manual: tanya masuk/gas/turu dulu.
+    """Rangkaian manual: tanya rangkaian dulu, atau langsung jalan.
 
-    nama_rangkaian terisi = langsung jalan rangkaian itu.
+    nama_rangkaian terisi = langsung jalan rangkaian itu
+    (harus ada: bawaan atau file langkah-<nama>.txt).
     langkah terisi (tes/pemakaian lama) = langsung jalan
     langkah itu. Dua-duanya kosong = tampilkan pilihan
-    masuk/gas/turu, belum ada yang dijalankan.
-    Satu saja, tidak tabrakan jadwal.
+    rangkaian, belum ada yang dijalankan.
+
+    Jalan di THREAD PEKERJA sambil pegang aksi_lock, biar
+    polling Telegram tetap bebas menerima /stop dan jadwal
+    tidak tabrakan. Kembalikan True kalau rangkaian dimulai.
     """
+    global rangkaian_thread
     if langkah is None and nama_rangkaian is None:
         tampilkan_pilihan_rangkaian(tg, chat_id)
         return False
     nama = normalisasi_rangkaian(nama_rangkaian)
-    if nama is None:
+    if nama is None or not rangkaian_ada(nama):
         tg.send_message(
             chat_id,
-            "Rangkaian %s tidak ada bro, pilih masuk, gas, "
-            "atau turu." % nama_rangkaian,
+            "Rangkaian %s tidak ada bro. Yang ada: %s. Bikin "
+            "baru: /buatrangkaian <nama>."
+            % (nama_rangkaian, ", ".join(daftar_rangkaian())),
             reply_markup=pilihan_rangkaian_keyboard("rangkaian"))
         return False
     if not aksi_lock.acquire(blocking=False):
         tg.send_message(chat_id, "Sabar bro, rangkaian/jadwal "
-                                 "sebelumnya masih jalan.")
+                                 "sebelumnya masih jalan. "
+                                 "Stop: /stop")
         return False
-    try:
-        _do_rangkaian_isi(tg, chat_id, langkah,
-                          nama_rangkaian=nama)
-        return True
-    finally:
-        aksi_lock.release()
+    stop_event = threading.Event()
+    _daftar_rangkaian_aktif(stop_event, nama, chat_id, "manual")
+
+    def pekerja():
+        try:
+            _do_rangkaian_isi(tg, chat_id, langkah,
+                              nama_rangkaian=nama,
+                              stop_event=stop_event,
+                              sumber="manual")
+        except Exception as exc:
+            print("Rangkaian manual gagal: %s" % exc, flush=True)
+            try:
+                tg.send_message(
+                    chat_id,
+                    "❌ Rangkaian %s gagal di tengah bro: %s"
+                    % (nama, exc),
+                    reply_markup=main_menu_keyboard())
+            except Exception:
+                pass
+        finally:
+            _hapus_rangkaian_aktif(stop_event)
+            aksi_lock.release()
+
+    rangkaian_thread = threading.Thread(target=pekerja,
+                                        daemon=True)
+    rangkaian_thread.start()
+    return True
 
 
 # --- Jadwal otomatis -------------------------------------------------
@@ -3570,7 +4400,7 @@ def format_jadwal(path=None, sekarang=None, log_path=None,
         baris.append("%d. %s -> %s [rangkaian %s] (%s)"
                      % (i, kapan, entri["nama"],
                         entri["rangkaian"], entri["sumber"]))
-    for nama_rangkaian in RANGKAIAN_NAMA:
+    for nama_rangkaian in daftar_rangkaian():
         try:
             langkah = baca_langkah(nama_rangkaian)
         except (OSError, ValueError):
@@ -3583,7 +4413,8 @@ def format_jadwal(path=None, sekarang=None, log_path=None,
     baris.append("Tambah sekali: /tambahjadwal YYYY-MM-DD "
                  "JJ:MM Nama Profil")
     baris.append("Pilih rangkaian: /tambahjadwal gas JJ:MM "
-                 "Nama Profil (masuk/gas/turu, tanpa itu = masuk)")
+                 "Nama Profil (rangkaian yang ada: %s; tanpa "
+                 "itu = masuk)" % ", ".join(daftar_rangkaian()))
     baris.append("Hapus: /hapusjadwal <nomor di daftar ini>")
     baris.append("Jadwal sekali yang sudah lewat/sudah jalan "
                  "pindah ke log-jadwal.txt di folder bot.")
@@ -3610,9 +4441,11 @@ def simpan_jadwal_baru(jam_teks, nama_profil, tanggal_teks=None,
     (termasuk rangkaiannya) ditolak biar tidak dobel.
     """
     rangkaian = normalisasi_rangkaian(rangkaian)
-    if rangkaian is None:
-        return False, ("Rangkaiannya salah bro, pilih masuk, "
-                       "gas, atau turu.")
+    if rangkaian is None or not rangkaian_ada(rangkaian):
+        return False, ("Rangkaian %s tidak ada bro. Yang ada: "
+                       "%s. Bikin baru: /buatrangkaian <nama>."
+                       % (rangkaian,
+                          ", ".join(daftar_rangkaian())))
     sekarang = sekarang or datetime.datetime.now()
     tanggal = None
     if tanggal_teks is not None:
@@ -3705,18 +4538,21 @@ def do_tambahjadwal(tg, chat_id, arg):
                          re.IGNORECASE)
     if cocok:
         pilihan = normalisasi_rangkaian(cocok.group(2))
-        if pilihan is None or not cocok.group(2).strip():
+        if pilihan is None or not cocok.group(2).strip() \
+                or not rangkaian_ada(pilihan):
             tg.send_message(
                 chat_id,
-                "Rangkaiannya salah bro, pilih masuk, gas, "
-                "atau turu.",
+                "Rangkaian %s tidak ada bro. Yang ada: %s."
+                % (cocok.group(2),
+                   ", ".join(daftar_rangkaian())),
                 reply_markup=main_menu_keyboard())
             return
         rangkaian = pilihan
         teks = cocok.group(1).strip()
     else:
         kata = teks.split(None, 1)
-        if len(kata) == 2 and kata[0].lower() in RANGKAIAN_NAMA:
+        if len(kata) == 2 and \
+                kata[0].lower() in daftar_rangkaian():
             rangkaian = kata[0].lower()
             teks = kata[1].strip()
     bagian = teks.split(None, 2)
@@ -3735,7 +4571,7 @@ def do_tambahjadwal(tg, chat_id, arg):
                 "Sekali di tanggal tertentu: /tambahjadwal "
                 "2026-12-15 04:16 Moto g45\n"
                 "Pilih rangkaian: /tambahjadwal gas 04:16 "
-                "Moto g45 (masuk/gas/turu, tanpa itu = masuk)\n"
+                "Moto g45 (tanpa nama rangkaian = masuk)\n"
                 "Atau pencet tombol ➕ Tambah Jadwal, bot tanya "
                 "satu-satu.",
                 reply_markup=main_menu_keyboard())
@@ -3842,6 +4678,7 @@ def tampilkan_pilihan_tanggal(tg, chat_id, offset=0):
 
 def do_tambah_jadwal_mulai(tg, chat_id):
     """Tombol ➕ Tambah Jadwal: tanggal, jam, profil, rangkaian."""
+    pending_edit_langkah.pop(chat_id, None)
     pending_tambah_jadwal[chat_id] = {"tahap": "tanggal",
                                       "offset": 0}
     tampilkan_pilihan_tanggal(tg, chat_id, 0)
@@ -3873,7 +4710,7 @@ def tampilkan_pilihan_profil_jadwal(tg, chat_id, jam,
 
 def tampilkan_pilihan_rangkaian_jadwal(tg, chat_id, jam, nama,
                                        tanggal=None):
-    """Sesudah profil dipilih: tanya rangkaian masuk/gas/turu."""
+    """Sesudah profil dipilih: tanya rangkaian yang ada."""
     try:
         pastikan_file_langkah()
     except OSError:
@@ -3886,8 +4723,8 @@ def tampilkan_pilihan_rangkaian_jadwal(tg, chat_id, jam, nama,
     tg.send_message(
         chat_id,
         "%s -> %s oke bro. Rangkaiannya yang mana? Pencet "
-        "masuk, gas, atau turu, atau ketik namanya."
-        % (kapan, nama),
+        "tombolnya (%s), atau ketik namanya."
+        % (kapan, nama, ", ".join(daftar_rangkaian())),
         reply_markup=pilihan_rangkaian_keyboard(
             "jadwalrangkaian"))
 
@@ -3996,14 +4833,15 @@ def handle_pending_tambah_jadwal(tg, chat_id, text):
                                  tanggal=pending.get("tanggal"))
         return True
     if pending.get("tahap") == "rangkaian":
-        # User ketik nama rangkaian sendiri: masuk/gas/turu.
+        # User ketik nama rangkaian sendiri.
         rangkaian = normalisasi_rangkaian(teks)
-        if rangkaian is None or not teks:
+        if rangkaian is None or not teks \
+                or not rangkaian_ada(rangkaian):
             tg.send_message(
                 chat_id,
-                "Rangkaiannya salah bro, pencet masuk, gas, "
-                "atau turu, atau ketik namanya. "
-                "Batal: ketik batal.",
+                "Rangkaian %s tidak ada bro. Pencet tombolnya "
+                "(%s), atau ketik namanya. Batal: ketik batal."
+                % (teks, ", ".join(daftar_rangkaian())),
                 reply_markup=pilihan_rangkaian_keyboard(
                     "jadwalrangkaian"))
             return True
@@ -4043,6 +4881,11 @@ def jalankan_jadwal(tg, owner_id, jam, nama_profil,
                         "lain lagi jalan."
                         % (jam, nama_profil, nama_rangkaian))
         return False
+    # Daftarkan event stop dari awal, jadi /stop yang masuk
+    # selagi ganti profil pun menghentikan sebelum rangkaian.
+    stop_event = threading.Event()
+    _daftar_rangkaian_aktif(stop_event, nama_rangkaian, owner_id,
+                            "jadwal")
     try:
         tg.send_message(owner_id, "🕐 Jadwal %s: ganti ke %s "
                         "[rangkaian %s]..."
@@ -4074,10 +4917,14 @@ def jalankan_jadwal(tg, owner_id, jam, nama_profil,
         tg.send_message(owner_id, "👤 Profil %s aktif, rangkaian "
                         "%s jalan..."
                         % (profile.get("name"), nama_rangkaian))
-        _do_rangkaian_isi(tg, owner_id,
-                          nama_rangkaian=nama_rangkaian)
-        return True
+        hasil = _do_rangkaian_isi(
+            tg, owner_id, nama_rangkaian=nama_rangkaian,
+            stop_event=stop_event, sumber="jadwal")
+        # Log jadwal jujur: cuma selesai penuh yang "jalan",
+        # berhenti/gagal masuk log gagal/dilewati.
+        return bool(hasil and hasil.get("status") == "selesai")
     finally:
+        _hapus_rangkaian_aktif(stop_event)
         aksi_lock.release()
 
 
@@ -4376,7 +5223,8 @@ def handle_callback(tg, callback, before_restart=None):
                                          "Pilihan tidak dikenal.")
             return
         pilihan = normalisasi_rangkaian(data.split(":", 1)[1])
-        if pilihan is None or not data.split(":", 1)[1].strip():
+        if pilihan is None or not data.split(":", 1)[1].strip() \
+                or not rangkaian_ada(pilihan):
             tg.answer_callback_query(
                 callback_id, "Rangkaian tidak dikenal.")
             return
@@ -4444,6 +5292,11 @@ def handle_callback(tg, callback, before_restart=None):
         if data == "menu:ganti":
             tg.answer_callback_query(callback_id, "👤 Ganti Profil.")
             show_ganti_choices(tg, chat_id)
+            return
+        if data == "aksi:stoprangkaian":
+            tg.answer_callback_query(callback_id,
+                                     "⏹️ Stop rangkaian...")
+            minta_stop_rangkaian(tg, chat_id)
             return
         if data == "aksi:tambahjadwal":
             tg.answer_callback_query(callback_id, "➕ Tambah Jadwal...")
@@ -4564,6 +5417,8 @@ def handle_command(tg, chat_id, text, before_restart=None):
     # Di tengah proses ➕ Tambah Jadwal, balasan user (jam / nama
     # profil / batal) ditangani dulu. Perintah / lain membatalkan
     # prosesnya lalu tetap dijalankan seperti biasa.
+    if handle_pending_edit_langkah(tg, chat_id, text):
+        return
     if handle_pending_tambah_jadwal(tg, chat_id, text):
         return
     # Tombol [Menu] persisten di kiri bawah chat mengirim teks
@@ -4608,6 +5463,18 @@ def handle_command(tg, chat_id, text, before_restart=None):
     if cmd in ("bantuan", "help"):
         tg.send_message(chat_id, BANTUAN,
                         reply_markup=main_menu_keyboard())
+        return
+    if cmd == "versi":
+        tg.send_message(
+            chat_id,
+            "Versi bot rangkaian: %s bro.\n"
+            "Tulisan ini juga tampil di /start, jadi habis "
+            "Update Online kirim /versi buat buktiin versi "
+            "baru sudah masuk." % VERSI_BOT,
+            reply_markup=main_menu_keyboard())
+        return
+    if cmd in ("stop", "berhenti"):
+        minta_stop_rangkaian(tg, chat_id)
         return
     if cmd == "izin":
         do_izin(tg, chat_id)
@@ -4709,18 +5576,51 @@ def handle_command(tg, chat_id, text, before_restart=None):
             return
         do_tap(tg, chat_id, titik[0], titik[1])
         return
+    if cmd in ("tap%", "tappersen"):
+        # /tap% 50 62 -> pencet titik persen layar itu.
+        persen = parse_persen_arg(arg)
+        if persen is None:
+            tg.send_message(
+                chat_id,
+                "Formatnya /tap% x y persen bro, contoh: "
+                "/tap% 50 62\nx dan y persen 0-100.")
+            return
+        try:
+            x, y = titik_persen(persen[0], persen[1])
+        except Exception as exc:
+            tg.send_message(chat_id,
+                            "Baca ukuran layar gagal: %s" % exc)
+            return
+        do_tap(tg, chat_id, x, y)
+        return
     if cmd == "tandai":
         # /tandai -> foto layar ditandai nomor, balas nomornya.
         do_tandai(tg, chat_id)
         return
     if cmd == "rangkaian":
-        # /rangkaian -> tanya masuk/gas/turu dulu.
-        # /rangkaian gas -> langsung jalan rangkaian gas.
+        # /rangkaian -> tanya rangkaian dulu.
+        # /rangkaian gas -> langsung jalan rangkaian gas
+        # (nama sendiri juga bisa, asal sudah dibuat).
         pilihan = arg.strip().lower()
         if pilihan:
             do_rangkaian(tg, chat_id, nama_rangkaian=pilihan)
         else:
             do_rangkaian(tg, chat_id)
+        return
+    if cmd == "langkah":
+        do_langkah(tg, chat_id, arg)
+        return
+    if cmd == "editlangkah":
+        do_editlangkah_mulai(tg, chat_id, arg)
+        return
+    if cmd == "tambahlangkah":
+        do_tambahlangkah(tg, chat_id, arg)
+        return
+    if cmd == "hapuslangkah":
+        do_hapuslangkah(tg, chat_id, arg)
+        return
+    if cmd == "buatrangkaian":
+        do_buatrangkaian(tg, chat_id, arg)
         return
     if cmd == "jadwal":
         do_jadwal(tg, chat_id)
@@ -4872,9 +5772,9 @@ def main():
     screenshot_delay = load_delay()
     tg = Telegram(cfg["bot_token"])
     me = tg.call("getMe")
-    print("Bot rangkaian jalan: @%s. Owner-only %d. Jadwal %s: %s. "
-          "Ctrl+C untuk berhenti."
-          % (me.get("username", "?"), cfg["owner_id"],
+    print("Bot rangkaian jalan: @%s versi %s. Owner-only %d. "
+          "Jadwal %s: %s. Ctrl+C untuk berhenti."
+          % (me.get("username", "?"), VERSI_BOT, cfg["owner_id"],
              "NYALA" if jadwal_aktif() else "MATI",
              jadwal_valid()), flush=True)
     threading.Thread(target=thread_jadwal,
