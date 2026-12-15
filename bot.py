@@ -74,6 +74,13 @@
 #        storage/RAM, /rollback balik ke bot.py.bak, dan
 #        /layarmati nyala|mati layar mati sendiri habis
 #        rangkaian (default mati). Menu tetap 7 tombol.
+#  19. batch3 (2026-12-16)    <- langkah: set nama = nilai +
+#        $nama, ulang N: <baris>, kalau teks <kata>: <baris>
+#        (kalau tidak teks juga bisa). Deteksi popup di
+#        laporan gagal, /ocrangka + /logangka, notif baterai/
+#        storage otomatis, izin per orang lewat config
+#        "izin", /pasangboot Termux:Boot, /kalibrasi titik
+#        persen. Menu tetap 7 tombol.
 # Komentar diawali tanda #. Baris komentar tidak dijalankan Python,
 # jadi aman dibaca/ditambah. Hati-hati cuma sama baris tanpa #.
 
@@ -102,7 +109,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # Versi bot: tampil di /start dan /versi. Ini bukti update
 # benar-benar masuk di HP (bandingkan tulisan ini sesudah
 # pencet Update Online / kirim bot.py caption /update).
-VERSI_BOT = "2026-12-16-batch2"
+VERSI_BOT = "2026-12-16-batch3"
 # config.json diisi user sendiri di HP: bot_token + owner_id.
 # Token tidak pernah ditulis di file ini dan tidak pernah dicetak.
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
@@ -126,6 +133,12 @@ JADWAL_USER_PATH = os.path.join(BASE_DIR, "jadwal-user.json")
 LOG_JADWAL_PATH = os.path.join(BASE_DIR, "log-jadwal.txt")
 # Pilihan layar mati sendiri habis rangkaian (/layarmati).
 LAYARMATI_PATH = os.path.join(BASE_DIR, "layarmati.json")
+# Log angka hasil /ocrangka dan status notif otomatis.
+LOG_ANGKA_PATH = os.path.join(BASE_DIR, "log-angka.txt")
+NOTIF_PATH = os.path.join(BASE_DIR, "notif.json")
+# Izin per orang dari config.json "izin": {id: [perintah]}.
+# Kosong = owner-only seperti sebelumnya.
+IZIN_PER_ORANG = {}
 # Langkah rangkaian yang diedit user sendiri, satu baris satu
 # perintah. Ada 3 rangkaian bernama masuk, gas, turu, masing-
 # masing file sendiri. File terpisah dari bot.py, jadi update
@@ -432,13 +445,28 @@ def load_config(path=CONFIG_PATH):
         owner = 0
     if owner <= 0:
         raise SystemExit("owner_id di config.json belum diisi dengan benar.")
-    # Owner-only: allowed_ids dari config lama sengaja diabaikan.
-    allowed_ids = ()
+    # Izin per orang (batch3): config "izin": {"12345":
+    # ["screenshot", "statushp"]} = orang itu cuma boleh
+    # perintah itu. Tanpa "izin" bot tetap owner-only dan
+    # allowed_ids config lama tetap diabaikan.
+    izin = {}
+    mentah_izin = cfg.get("izin") or {}
+    if isinstance(mentah_izin, dict):
+        for kunci, daftar in mentah_izin.items():
+            try:
+                uid = int(kunci)
+            except (TypeError, ValueError):
+                continue
+            if uid > 0 and isinstance(daftar, list):
+                izin[uid] = [str(x).strip().lower().lstrip("/")
+                              for x in daftar if str(x).strip()]
+    allowed_ids = tuple(izin.keys())
     # Link bot.py terbaru buat tombol 🔄 Update Online, diisi user
     # sendiri (mis. raw GitHub). Kosong = fitur belum diatur.
     update_url = str(cfg.get("update_url") or "").strip()
     return {"bot_token": token, "owner_id": owner,
-            "allowed_ids": allowed_ids, "update_url": update_url}
+            "allowed_ids": allowed_ids, "update_url": update_url,
+            "izin": izin}
 
 
 # ----------------------------------------------------------------- offset
@@ -2156,7 +2184,8 @@ MENU = ("Bot rangkaian Siluman\nVersi bot: " + VERSI_BOT + "\n\n"
         "(bawaan masuk/gas/turu tidak bisa), "
         "/kirimlangkah <nama> kirim file langkah, "
         "/diagram <nama> alur, /statushp, /layarmati, "
-        "/rollback. Rangkaian "
+        "/rollback, /ocrangka, /kalibrasi, /pasangboot. "
+        "Rangkaian "
         "jalan bisa distop tombol ⏹️ Stop Rangkaian / /stop.\n"
         "Tambah jadwal tiap hari: /tambahjadwal 04:16 "
         "Moto g45. Sekali: /tambahjadwal 2026-12-15 04:16 "
@@ -2244,7 +2273,15 @@ BANTUAN = (
     "/diagram <nama> alur langkah. /statushp baterai/"
     "storage/RAM/uptime. /layarmati nyala|mati layar mati "
     "sendiri habis rangkaian (default mati). /rollback "
-    "balik ke bot.py.bak versi sebelum update (owner saja).\n"
+    "balik ke bot.py.bak versi sebelum update (owner saja). "
+    "Langkah lanjutan: set nama = nilai lalu pakai $nama, "
+    "ulang 3: <baris>, kalau teks <kata>: <baris> dan "
+    "kalau tidak teks <kata>: <baris>. /ocrangka baca+catat "
+    "angka layar, /logangka lihat catatannya. /kalibrasi "
+    "tabel titik persen. /pasangboot bot nyala sendiri "
+    "habis HP restart (perlu Termux:Boot). Notif baterai "
+    "<=20% dan storage <1GB otomatis. Izin per orang: "
+    "config izin {id: [perintah]}.\n"
     "Gerakan di langkah: geser/swipe x1 y1 x2 y2 [ms], "
     "tahan/longpress x y [ms], doubletap/tap2/2tap x y, "
     "back/kembali, home/beranda, recent/terbaru. Titik "
@@ -2740,7 +2777,9 @@ RANGKAIAN_TERLARANG = frozenset((
     "tambahjadwal", "hapusjadwal", "langkah", "editlangkah",
     "tambahlangkah", "hapuslangkah", "buatrangkaian",
     "hapusrangkaian", "kirimlangkah", "terimalangkah",
-    "diagram", "statushp", "rollback", "layarmati", "versi",
+    "diagram", "statushp", "rollback", "layarmati",
+    "ocrangka", "logangka", "pasangboot", "kalibrasi",
+    "versi",
     "start", "bantuan", "help", "update", "updateonline",
 ))
 
@@ -3552,6 +3591,212 @@ def do_rollback(tg, chat_id, before_restart=None,
     return True
 
 
+def kembangkan_langkah(baris_list):
+    """Variabel + ulang di file langkah jadi baris biasa.
+
+    - set nama = nilai   -> simpan, baris berikutnya boleh
+      pakai $nama (diganti nilainya).
+    - ulang 3: <baris>   -> baris itu diulang 3 kali
+      (maks 20, biar tidak muter selamanya).
+    Baris lain lewat apa adanya sesudah ganti $nama.
+    """
+    variabel = {}
+    hasil = []
+    for baris in baris_list:
+        teks = str(baris).strip()
+        cocok = re.fullmatch(
+            r"set\s+([A-Za-z][A-Za-z0-9_]*)\s*=\s*(.+)",
+            teks, re.IGNORECASE)
+        if cocok:
+            variabel[cocok.group(1).lower()] = cocok.group(2).strip()
+            continue
+        for nama, nilai in variabel.items():
+            teks = re.sub(r"\$" + nama + r"\b", nilai, teks,
+                          flags=re.IGNORECASE)
+        cocok = re.fullmatch(
+            r"(?:ulang|ulangi)\s+([0-9]+)\s*:\s*(.+)",
+            teks, re.IGNORECASE)
+        if cocok:
+            kali = max(1, min(int(cocok.group(1)), 20))
+            hasil.extend([cocok.group(2).strip()] * kali)
+        else:
+            hasil.append(teks)
+    return hasil
+
+
+POPUP_KATA = ("ya", "tidak", "nanti", "ok", "oke", "izinkan",
+              "tolak", "batal", "lanjut", "perangkat berbeda",
+              "update", "perbarui", "tutup")
+
+
+def deteksi_popup(elemen=None):
+    """Tombol popup yang lagi tampil di layar. Daftar nama.
+
+    Cuma deteksi buat laporan, bot tidak pencet apa-apa
+    sendiri. Gagal baca struktur = daftar kosong.
+    """
+    if elemen is None:
+        try:
+            elemen = baca_struktur()
+        except Exception:
+            return []
+    ketemu = []
+    for kata in POPUP_KATA:
+        for e in cari_elemen_struktur(elemen, kata):
+            if e.get("bisa_dipencet") and \
+                    _normal_tulisan(e.get("tulisan")) == kata:
+                ketemu.append(e.get("tulisan"))
+                break
+    return ketemu
+
+
+def do_ocrangka(tg, chat_id):
+    """/ocrangka: baca angka di layar, catat ke log-angka.txt."""
+    tg.send_message(chat_id, "Lagi baca angka di layar...")
+    wake_screen()
+    try:
+        teks = baca_tulisan_layar()
+    except OcrError as exc:
+        tg.send_message(chat_id, "OCR gagal: %s" % exc,
+                        reply_markup=main_menu_keyboard())
+        return
+    angka = re.findall(r"[0-9][0-9.,]*", teks or "")
+    waktu = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with open(LOG_ANGKA_PATH, "a", encoding="utf-8") as fh:
+        fh.write("%s | %s\n" % (waktu, ", ".join(angka)))
+    tg.send_message(
+        chat_id,
+        "🔢 Angka terbaca: %s\nSudah dicatat di log-angka.txt "
+        "(%s). Lihat catatan: /logangka"
+        % (", ".join(angka) if angka else "(tidak ada)", waktu),
+        reply_markup=main_menu_keyboard())
+
+
+def do_logangka(tg, chat_id):
+    """/logangka: 10 catatan angka terakhir."""
+    try:
+        with open(LOG_ANGKA_PATH, encoding="utf-8",
+                  errors="replace") as fh:
+            baris = [b.rstrip() for b in fh if b.strip()]
+    except OSError:
+        baris = []
+    tg.send_message(
+        chat_id,
+        "🔢 Catatan angka terakhir:\n" +
+        ("\n".join(baris[-10:]) if baris
+         else "(belum ada, pakai /ocrangka dulu)"),
+        reply_markup=main_menu_keyboard())
+
+
+def do_kalibrasi(tg, chat_id):
+    """/kalibrasi: tabel titik persen -> pixel layar ini."""
+    try:
+        lebar, tinggi = screen_size()
+    except Exception as exc:
+        tg.send_message(chat_id, "Baca ukuran layar gagal: %s"
+                                 % exc,
+                        reply_markup=main_menu_keyboard())
+        return
+    baris = ["🎯 Kalibrasi layar %dx%d" % (lebar, tinggi),
+             "tap% x y -> titik pixel:"]
+    for persen in (10, 25, 50, 75, 90):
+        baris.append("  %d%% -> x=%d, y=%d"
+                     % (persen, lebar * persen // 100,
+                        tinggi * persen // 100))
+    baris.append("Contoh tengah layar: tap%% 50 50 = (%d, %d)"
+                 % (lebar // 2, tinggi // 2))
+    tg.send_message(chat_id, "\n".join(baris),
+                    reply_markup=main_menu_keyboard())
+
+
+def do_pasangboot(tg, chat_id):
+    """/pasangboot: script Termux:Boot biar bot nyala sendiri."""
+    folder = os.path.join(os.path.expanduser("~"),
+                          ".termux", "boot")
+    path = os.path.join(folder, "start-bot-rangkaian.sh")
+    isi = ("#!/data/data/com.termux/files/usr/bin/sh\n"
+           "# Bot rangkaian nyala sendiri habis HP restart.\n"
+           "termux-wake-lock\n"
+           "cd %s\n"
+           "python bot.py >> bot-boot.log 2>&1 &\n" % BASE_DIR)
+    try:
+        os.makedirs(folder, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(isi)
+        os.chmod(path, 0o755)
+    except OSError as exc:
+        tg.send_message(chat_id, "Pasang script boot gagal: %s"
+                                 % exc,
+                        reply_markup=main_menu_keyboard())
+        return
+    tg.send_message(
+        chat_id,
+        "🚀 Script boot terpasang bro: %s\n"
+        "Syaratnya aplikasi Termux:Boot dari F-Droid sudah "
+        "terpasang dan dibuka sekali. Sesudah itu, HP restart "
+        "= bot nyala sendiri. Tes: restart HP, tunggu "
+        "se-2 menit, kirim /versi." % path,
+        reply_markup=main_menu_keyboard())
+
+
+def _notif_boleh(jenis, sekarang=None):
+    """Anti-spam notif: satu jenis maks sekali per 6 jam."""
+    sekarang = sekarang or time.time()
+    try:
+        with open(NOTIF_PATH, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        data = {}
+    if sekarang - float(data.get(jenis) or 0) < 6 * 3600:
+        return False
+    data[jenis] = sekarang
+    tmp = NOTIF_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(data, fh)
+    os.replace(tmp, NOTIF_PATH)
+    return True
+
+
+def cek_notif_sekali(tg, owner_id):
+    """Notif baterai lemah / storage penuh. Daftar terkirim."""
+    terkirim = []
+    rc, out, _err = run_su("dumpsys battery")
+    if rc == 0:
+        level = re.search(r"level: ([0-9]+)", out)
+        status = re.search(r"status: ([0-9]+)", out)
+        if level and int(level.group(1)) <= 20 and \
+                not (status and status.group(1) == "2") and \
+                _notif_boleh("baterai"):
+            tg.send_message(
+                owner_id,
+                "🔋 Baterai HP %s%% bro dan tidak lagi dicas. "
+                "Cas dulu biar bot/jadwal tidak mati di tengah."
+                % level.group(1))
+            terkirim.append("baterai")
+    try:
+        bebas = shutil.disk_usage(BASE_DIR).free
+    except OSError:
+        bebas = None
+    if bebas is not None and bebas < 1024 ** 3 and \
+            _notif_boleh("storage"):
+        tg.send_message(
+            owner_id,
+            "💾 Storage HP tinggal %s bro. Bersihkan sedikit "
+            "biar bot tetap jalan." % _gb(bebas))
+        terkirim.append("storage")
+    return terkirim
+
+
+def thread_notif(tg, owner_id):
+    """Cek baterai/storage tiap 30 menit, notif kalau perlu."""
+    while True:
+        time.sleep(1800)
+        try:
+            cek_notif_sekali(tg, owner_id)
+        except Exception as exc:
+            print("Cek notif gagal: %s" % exc, flush=True)
+
+
 def parse_langkah(baris):
     """Satu baris file langkah -> (jenis, nilai).
 
@@ -3579,6 +3824,15 @@ def parse_langkah(baris):
     rangkaian berhenti jujur, tidak nebak.
     """
     teks = str(baris or "").strip()
+    cocok = re.fullmatch(
+        r"kalau\s+(tidak\s+)?(?:ada\s+)?te(?:ks|xt)\s+"
+        r"(.+?)\s*:\s*(.+)", teks, re.IGNORECASE)
+    if cocok:
+        return ("kalau_teks",
+                (bool(cocok.group(1)), cocok.group(2).strip(),
+                 cocok.group(3).strip()))
+    if re.match(r"kalau(\s|$)", teks, re.IGNORECASE):
+        return "salah", teks
     cocok = re.fullmatch(
         r"tunggu\s+te(?:ks|xt)\s+([0-9]+)[ ,]+([0-9]+)\s+(.+)",
         teks, re.IGNORECASE)
@@ -4092,6 +4346,7 @@ def _do_rangkaian_isi(tg, chat_id, langkah=None,
                 alasan="Baca %s gagal: %s." % (nama_file, exc))
     langkah = [str(n).strip() for n in (langkah or [])
                if str(n).strip() and not str(n).strip().startswith("#")]
+    langkah = kembangkan_langkah(langkah)
     total = len(langkah)
     if not langkah:
         return laporan(
@@ -4124,6 +4379,28 @@ def _do_rangkaian_isi(tg, chat_id, langkah=None,
                            nomor=nomor, baris=baris,
                            alasan="Distop sebelum langkah ini.")
         jenis, nilai = parse_langkah(baris)
+        if jenis == "kalau_teks":
+            negasi, kata, dalam = nilai
+            ada = tunggu_teks_layar(
+                kata, timeout=3, interval=1,
+                stop_event=stop_event)
+            if bool(ada) == negasi:
+                berhasil += 1
+                tg.send_message(
+                    chat_id,
+                    'Langkah %d/%d dilewati: tulisan "%s" %s, '
+                    "syarat kalau tidak terpenuhi."
+                    % (nomor, total, kata,
+                       "ada" if ada else "tidak ada"))
+                continue
+            tg.send_message(
+                chat_id,
+                'Langkah %d/%d: syarat kalau terpenuhi '
+                '("%s" %s), jalanin "%s"...'
+                % (nomor, total, kata,
+                   "ada" if ada else "tidak ada", dalam))
+            baris = dalam
+            jenis, nilai = parse_langkah(baris)
 
         def jeda_antar_langkah():
             """Jeda 2 detik antar langkah, bisa distop.
@@ -4333,7 +4610,13 @@ def _do_rangkaian_isi(tg, chat_id, langkah=None,
                        "dipencet (masih abu) dalam 60 detik, "
                        "tidak ada yang dipencet di langkah ini. "
                        "Cek nama tombolnya pakai /struktur, "
-                       "samakan dengan %s." % (nama, nama_file))
+                       "samakan dengan %s.%s"
+                       % (nama, nama_file,
+                          (" Popup terdeteksi di layar: "
+                           + ", ".join(deteksi_popup())
+                           + ". Mungkin popup itu yang "
+                           "menghalangi.")
+                          if deteksi_popup() else ""))
         x, y = ketemu["tengah"]
         try:
             tap_screen(x, y)
@@ -5832,7 +6115,8 @@ def handle_callback(tg, callback, before_restart=None):
 # adalah satu perintah. Perintah baru ditambah sebagai if baru
 # sebelum baris terakhir "Perintah tidak dikenal".
 # Balas angka saja (tanpa /) artinya pilih nomor dari daftar /ganti.
-def handle_command(tg, chat_id, text, before_restart=None):
+def handle_command(tg, chat_id, text, before_restart=None,
+                   pengirim=None, owner_id=None):
     # Di tengah proses ➕ Tambah Jadwal, balasan user (jam / nama
     # profil / batal) ditangani dulu. Perintah / lain membatalkan
     # prosesnya lalu tetap dijalankan seperti biasa.
@@ -5883,6 +6167,17 @@ def handle_command(tg, chat_id, text, before_restart=None):
         tg.send_message(chat_id, BANTUAN,
                         reply_markup=main_menu_keyboard())
         return
+    if pengirim is not None and owner_id is not None and \
+            pengirim != owner_id and IZIN_PER_ORANG:
+        boleh = IZIN_PER_ORANG.get(pengirim) or []
+        if cmd not in boleh:
+            tg.send_message(
+                chat_id,
+                "Perintah /%s tidak diizinkan buat kamu bro. "
+                "Yang boleh: %s"
+                % (cmd, ", ".join("/" + b for b in boleh)
+                   or "(tidak ada)"))
+            return
     if cmd == "versi":
         tg.send_message(
             chat_id,
@@ -6056,6 +6351,18 @@ def handle_command(tg, chat_id, text, before_restart=None):
     if cmd == "layarmati":
         do_layarmati(tg, chat_id, arg)
         return
+    if cmd == "ocrangka":
+        do_ocrangka(tg, chat_id)
+        return
+    if cmd == "logangka":
+        do_logangka(tg, chat_id)
+        return
+    if cmd == "kalibrasi":
+        do_kalibrasi(tg, chat_id)
+        return
+    if cmd == "pasangboot":
+        do_pasangboot(tg, chat_id)
+        return
     if cmd == "rollback":
         do_rollback(tg, chat_id, before_restart=before_restart)
         return
@@ -6168,7 +6475,8 @@ def process_update(tg, owner_id, update, before_restart=None,
             tg.send_message(chat_id, "Update bot hanya boleh owner.")
             return
         handle_command(tg, chat_id, text,
-                       before_restart=before_restart)
+                       before_restart=before_restart,
+                       pengirim=sender, owner_id=owner_id)
     except Exception as exc:
         print("Perintah %r gagal: %s" % (text[:60], exc), flush=True)
         try:
@@ -6212,6 +6520,8 @@ def poll_once(tg, owner_id, offset, offset_path=OFFSET_PATH,
 # "ada pesan baru?" (getUpdates), proses, ulangi. Ctrl+C berhenti.
 def main():
     cfg = load_config()
+    global IZIN_PER_ORANG
+    IZIN_PER_ORANG = cfg.get("izin") or {}
     # Baca lagi pilihan /delay dari delay.json tiap bot start.
     global screenshot_delay
     screenshot_delay = load_delay()
@@ -6223,6 +6533,9 @@ def main():
              "NYALA" if jadwal_aktif() else "MATI",
              jadwal_valid()), flush=True)
     threading.Thread(target=thread_jadwal,
+                     args=(tg, cfg["owner_id"]),
+                     daemon=True).start()
+    threading.Thread(target=thread_notif,
                      args=(tg, cfg["owner_id"]),
                      daemon=True).start()
     offset = load_offset()
