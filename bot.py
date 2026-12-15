@@ -61,6 +61,12 @@
 #        langkah-<nama>.txt), gerakan geser/tahan/doubletap/
 #        back/home/recent, titik persen tap% dkk. Menu utama
 #        tetap 7 tombol. Cari kata VERSI_BOT / batch1.
+#  17. hapusrangkaian        <- /hapusrangkaian <nama> hapus
+#        rangkaian nama sendiri dari Telegram, pakai tombol
+#        konfirmasi Ya/Batal. Rangkaian bawaan masuk/gas/turu
+#        tidak bisa dihapus. File langkah-<nama>.txt (+ .bak)
+#        dihapus; jadwal yang masih pakai rangkaian itu
+#        bikin penghapusan ditolak.
 # Komentar diawali tanda #. Baris komentar tidak dijalankan Python,
 # jadi aman dibaca/ditambah. Hati-hati cuma sama baris tanpa #.
 
@@ -89,7 +95,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # Versi bot: tampil di /start dan /versi. Ini bukti update
 # benar-benar masuk di HP (bandingkan tulisan ini sesudah
 # pencet Update Online / kirim bot.py caption /update).
-VERSI_BOT = "2026-12-15-batch1"
+VERSI_BOT = "2026-12-16-hapusrangkaian"
 # config.json diisi user sendiri di HP: bot_token + owner_id.
 # Token tidak pernah ditulis di file ini dan tidak pernah dicetak.
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
@@ -2105,7 +2111,9 @@ MENU = ("Bot rangkaian Siluman\nVersi bot: " + VERSI_BOT + "\n\n"
         "Langkah dari Telegram: /langkah gas lihat isi, "
         "/editlangkah gas ganti isi, /tambahlangkah gas "
         "<baris> tambah, /hapuslangkah gas <nomor> hapus, "
-        "/buatrangkaian <nama> rangkaian baru. Rangkaian "
+        "/buatrangkaian <nama> rangkaian baru, "
+        "/hapusrangkaian <nama> hapus rangkaian nama sendiri "
+        "(bawaan masuk/gas/turu tidak bisa). Rangkaian "
         "jalan bisa distop tombol ⏹️ Stop Rangkaian / /stop.\n"
         "Tambah jadwal tiap hari: /tambahjadwal 04:16 "
         "Moto g45. Sekali: /tambahjadwal 2026-12-15 04:16 "
@@ -2183,7 +2191,10 @@ BANTUAN = (
     "/hapuslangkah <nama> <nomor> (nomor = nomor perintah "
     "aktif di /langkah, komentar tidak dihitung). "
     "/buatrangkaian <nama> bikin rangkaian nama sendiri "
-    "(huruf/angka/-/_ saja).\n"
+    "(huruf/angka/-/_ saja). /hapusrangkaian <nama> hapus "
+    "rangkaian nama sendiri pakai tombol konfirmasi; "
+    "bawaan masuk/gas/turu tidak bisa dihapus, dan jadwal "
+    "yang masih memakainya harus dihapus dulu.\n"
     "Gerakan di langkah: geser/swipe x1 y1 x2 y2 [ms], "
     "tahan/longpress x y [ms], doubletap/tap2/2tap x y, "
     "back/kembali, home/beranda, recent/terbaru. Titik "
@@ -2677,7 +2688,8 @@ LANGKAH_CONTOH = langkah_contoh(RANGKAIAN_DEFAULT)
 RANGKAIAN_TERLARANG = frozenset((
     "batal", "menu", "stop", "berhenti", "rangkaian", "jadwal",
     "tambahjadwal", "hapusjadwal", "langkah", "editlangkah",
-    "tambahlangkah", "hapuslangkah", "buatrangkaian", "versi",
+    "tambahlangkah", "hapuslangkah", "buatrangkaian",
+    "hapusrangkaian", "versi",
     "start", "bantuan", "help", "update", "updateonline",
 ))
 
@@ -2822,6 +2834,62 @@ def buat_rangkaian(nama):
                   "isi contoh Masuk/Presence). Edit dari "
                   "Telegram: /editlangkah %s, jalanin: "
                   "/rangkaian %s" % (rapi, rapi, rapi, rapi))
+
+
+def jadwal_pakai_rangkaian(nama):
+    """True kalau ada jadwal tersimpan yang pakai rangkaian ini."""
+    try:
+        with open(JADWAL_USER_PATH, "r", encoding="utf-8",
+                  errors="replace") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return False
+    daftar = data if isinstance(data, list) else \
+        data.get("jadwal") or []
+    for item in daftar:
+        if isinstance(item, dict) and \
+                normalisasi_rangkaian(item.get("rangkaian")) == nama:
+            return True
+    return False
+
+
+def hapus_rangkaian(nama):
+    """Hapus rangkaian nama sendiri. Kembalikan (ok, pesan).
+
+    Rangkaian bawaan masuk/gas/turu tidak bisa dihapus.
+    Jadwal yang masih memakai rangkaian ini bikin ditolak,
+    biar jadwal tidak jalan ke rangkaian yang sudah hilang.
+    File langkah-<nama>.txt dan .bak-nya dihapus.
+    """
+    rapi = nama_rangkaian_valid(nama)
+    if rapi is None:
+        return False, (
+            "Nama rangkaian \"%s\" tidak valid bro. "
+            "Contoh: /hapusrangkaian tesbatch"
+            % str(nama or "").strip())
+    if rapi in RANGKAIAN_BAWAAN:
+        return False, (
+            "Rangkaian %s itu bawaan bro, tidak bisa dihapus. "
+            "Isinya saja yang bisa diganti: /editlangkah %s"
+            % (rapi, rapi))
+    path = path_langkah(rapi)
+    if not os.path.exists(path):
+        return False, (
+            "Rangkaian %s tidak ada bro. Daftar rangkaian: %s"
+            % (rapi, ", ".join(daftar_rangkaian())))
+    if jadwal_pakai_rangkaian(rapi):
+        return False, (
+            "Rangkaian %s masih dipakai jadwal bro, hapus "
+            "jadwalnya dulu pakai /hapusjadwal, baru "
+            "/hapusrangkaian %s." % (rapi, rapi))
+    os.remove(path)
+    bak = path + ".bak"
+    if os.path.exists(bak):
+        os.remove(bak)
+    return True, (
+        "\U0001F5D1\uFE0F Rangkaian %s dihapus bro "
+        "(langkah-%s.txt). Daftar sekarang: %s"
+        % (rapi, rapi, ", ".join(daftar_rangkaian())))
 
 
 def baca_langkah(nama_rangkaian=RANGKAIAN_DEFAULT, path=None):
@@ -3148,6 +3216,37 @@ def do_buatrangkaian(tg, chat_id, arg):
         pesan = "Bikin rangkaian %s gagal: %s" % (nama, exc)
     tg.send_message(chat_id, pesan,
                     reply_markup=main_menu_keyboard())
+
+
+def do_hapusrangkaian(tg, chat_id, arg):
+    """/hapusrangkaian <nama>: tanya konfirmasi dulu."""
+    nama = str(arg or "").strip()
+    if not nama or len(nama.split()) != 1:
+        tg.send_message(
+            chat_id,
+            "Formatnya /hapusrangkaian <nama> bro, contoh: "
+            "/hapusrangkaian tesbatch. Daftar rangkaian: %s"
+            % ", ".join(daftar_rangkaian()),
+            reply_markup=main_menu_keyboard())
+        return
+    rapi = nama_rangkaian_valid(nama)
+    if rapi is None or rapi in RANGKAIAN_BAWAAN or \
+            not rangkaian_ada(rapi):
+        _ok, pesan = hapus_rangkaian(nama)
+        tg.send_message(chat_id, pesan,
+                        reply_markup=main_menu_keyboard())
+        return
+    keyboard = {"inline_keyboard": [[
+        {"text": "\U0001F5D1\uFE0F Ya, hapus " + rapi,
+         "callback_data": "hapusrangkaian:" + rapi},
+        {"text": "\u274C Batal",
+         "callback_data": "aksi:batalrangkaian"},
+    ]]}
+    tg.send_message(
+        chat_id,
+        "Yakin hapus rangkaian %s bro? File langkah-%s.txt "
+        "hilang permanen." % (rapi, rapi),
+        reply_markup=keyboard)
 
 
 def parse_langkah(baris):
@@ -5252,6 +5351,21 @@ def handle_callback(tg, callback, before_restart=None):
             callback_id, "▶️ Rangkaian %s..." % pilihan)
         do_rangkaian(tg, chat_id, nama_rangkaian=pilihan)
         return
+    if data.startswith("hapusrangkaian:"):
+        if chat_id is None:
+            if callback_id:
+                tg.answer_callback_query(
+                    callback_id, "Pilihan tidak dikenal.")
+            return
+        nama = data.split(":", 1)[1]
+        try:
+            _ok, pesan = hapus_rangkaian(nama)
+        except OSError as exc:
+            pesan = "Hapus rangkaian %s gagal: %s" % (nama, exc)
+        tg.answer_callback_query(callback_id, "Hapus rangkaian...")
+        tg.send_message(chat_id, pesan,
+                        reply_markup=main_menu_keyboard())
+        return
     if data.startswith("jadwalprofil:"):
         # Tombol pilihan profil di proses ➕ Tambah Jadwal.
         if chat_id is None:
@@ -5621,6 +5735,9 @@ def handle_command(tg, chat_id, text, before_restart=None):
         return
     if cmd == "buatrangkaian":
         do_buatrangkaian(tg, chat_id, arg)
+        return
+    if cmd == "hapusrangkaian":
+        do_hapusrangkaian(tg, chat_id, arg)
         return
     if cmd == "jadwal":
         do_jadwal(tg, chat_id)
