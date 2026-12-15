@@ -67,6 +67,13 @@
 #        tidak bisa dihapus. File langkah-<nama>.txt (+ .bak)
 #        dihapus; jadwal yang masih pakai rangkaian itu
 #        bikin penghapusan ditolak.
+#  18. batch2 (2026-12-16)    <- /kirimlangkah <nama> kirim file
+#        langkah ke Telegram, kirim file langkah-<nama>.txt
+#        caption /terimalangkah buat pasang dari Telegram,
+#        /diagram <nama> alur langkah, /statushp baterai/
+#        storage/RAM, /rollback balik ke bot.py.bak, dan
+#        /layarmati nyala|mati layar mati sendiri habis
+#        rangkaian (default mati). Menu tetap 7 tombol.
 # Komentar diawali tanda #. Baris komentar tidak dijalankan Python,
 # jadi aman dibaca/ditambah. Hati-hati cuma sama baris tanpa #.
 
@@ -95,7 +102,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # Versi bot: tampil di /start dan /versi. Ini bukti update
 # benar-benar masuk di HP (bandingkan tulisan ini sesudah
 # pencet Update Online / kirim bot.py caption /update).
-VERSI_BOT = "2026-12-16-hapusrangkaian"
+VERSI_BOT = "2026-12-16-batch2"
 # config.json diisi user sendiri di HP: bot_token + owner_id.
 # Token tidak pernah ditulis di file ini dan tidak pernah dicetak.
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
@@ -117,6 +124,8 @@ JADWAL_USER_PATH = os.path.join(BASE_DIR, "jadwal-user.json")
 # dan dihapus dari daftar aktif /jadwal, biar daftarnya bersih.
 # Jadwal harian (tanpa tanggal) tidak masuk log ini, tetap ada.
 LOG_JADWAL_PATH = os.path.join(BASE_DIR, "log-jadwal.txt")
+# Pilihan layar mati sendiri habis rangkaian (/layarmati).
+LAYARMATI_PATH = os.path.join(BASE_DIR, "layarmati.json")
 # Langkah rangkaian yang diedit user sendiri, satu baris satu
 # perintah. Ada 3 rangkaian bernama masuk, gas, turu, masing-
 # masing file sendiri. File terpisah dari bot.py, jadi update
@@ -625,6 +634,37 @@ class Telegram:
             payload = json.loads(resp.read().decode("utf-8"))
         if not payload.get("ok"):
             raise RuntimeError("sendPhoto gagal: %s"
+                               % payload.get("description", "?"))
+        return payload.get("result")
+
+
+    def send_document(self, chat_id, file_name, data, caption=""):
+        """Kirim file (dokumen) ke Telegram, mis. langkah-gas.txt."""
+        boundary = "----silumanbot" + uuid.uuid4().hex
+        parts = []
+        for name, value in (("chat_id", str(chat_id)),
+                            ("caption", caption)):
+            parts.append(("--" + boundary + "\r\n"
+                          'Content-Disposition: form-data; '
+                          'name="%s"\r\n\r\n'
+                          "%s\r\n" % (name, value)).encode("utf-8"))
+        parts.append(("--" + boundary + "\r\n"
+                      'Content-Disposition: form-data; '
+                      'name="document"; filename="%s"\r\n'
+                      "Content-Type: text/plain\r\n\r\n"
+                      % file_name).encode("utf-8"))
+        parts.append(data)
+        parts.append(("\r\n--" + boundary + "--\r\n")
+                     .encode("utf-8"))
+        body = b"".join(parts)
+        req = urllib.request.Request(
+            self.base + "/sendDocument", data=body,
+            headers={"Content-Type":
+                     "multipart/form-data; boundary=" + boundary})
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        if not payload.get("ok"):
+            raise RuntimeError("sendDocument gagal: %s"
                                % payload.get("description", "?"))
         return payload.get("result")
 
@@ -2113,7 +2153,10 @@ MENU = ("Bot rangkaian Siluman\nVersi bot: " + VERSI_BOT + "\n\n"
         "<baris> tambah, /hapuslangkah gas <nomor> hapus, "
         "/buatrangkaian <nama> rangkaian baru, "
         "/hapusrangkaian <nama> hapus rangkaian nama sendiri "
-        "(bawaan masuk/gas/turu tidak bisa). Rangkaian "
+        "(bawaan masuk/gas/turu tidak bisa), "
+        "/kirimlangkah <nama> kirim file langkah, "
+        "/diagram <nama> alur, /statushp, /layarmati, "
+        "/rollback. Rangkaian "
         "jalan bisa distop tombol ⏹️ Stop Rangkaian / /stop.\n"
         "Tambah jadwal tiap hari: /tambahjadwal 04:16 "
         "Moto g45. Sekali: /tambahjadwal 2026-12-15 04:16 "
@@ -2194,7 +2237,14 @@ BANTUAN = (
     "(huruf/angka/-/_ saja). /hapusrangkaian <nama> hapus "
     "rangkaian nama sendiri pakai tombol konfirmasi; "
     "bawaan masuk/gas/turu tidak bisa dihapus, dan jadwal "
-    "yang masih memakainya harus dihapus dulu.\n"
+    "yang masih memakainya harus dihapus dulu. "
+    "/kirimlangkah <nama> kirim file langkah-<nama>.txt ke "
+    "Telegram; pasang balik: kirim file itu caption "
+    "/terimalangkah (owner saja, file lama jadi .bak). "
+    "/diagram <nama> alur langkah. /statushp baterai/"
+    "storage/RAM/uptime. /layarmati nyala|mati layar mati "
+    "sendiri habis rangkaian (default mati). /rollback "
+    "balik ke bot.py.bak versi sebelum update (owner saja).\n"
     "Gerakan di langkah: geser/swipe x1 y1 x2 y2 [ms], "
     "tahan/longpress x y [ms], doubletap/tap2/2tap x y, "
     "back/kembali, home/beranda, recent/terbaru. Titik "
@@ -2689,7 +2739,8 @@ RANGKAIAN_TERLARANG = frozenset((
     "batal", "menu", "stop", "berhenti", "rangkaian", "jadwal",
     "tambahjadwal", "hapusjadwal", "langkah", "editlangkah",
     "tambahlangkah", "hapuslangkah", "buatrangkaian",
-    "hapusrangkaian", "versi",
+    "hapusrangkaian", "kirimlangkah", "terimalangkah",
+    "diagram", "statushp", "rollback", "layarmati", "versi",
     "start", "bantuan", "help", "update", "updateonline",
 ))
 
@@ -3249,6 +3300,258 @@ def do_hapusrangkaian(tg, chat_id, arg):
         reply_markup=keyboard)
 
 
+def do_kirimlangkah(tg, chat_id, arg):
+    """/kirimlangkah <nama>: kirim file langkah ke Telegram."""
+    nama = str(arg or "").strip()
+    rapi = nama_rangkaian_valid(nama) if nama else None
+    if rapi is None or not rangkaian_ada(rapi):
+        tg.send_message(
+            chat_id,
+            "Formatnya /kirimlangkah <nama> bro, contoh: "
+            "/kirimlangkah gas. Daftar rangkaian: %s"
+            % ", ".join(daftar_rangkaian()),
+            reply_markup=main_menu_keyboard())
+        return
+    pastikan_file_langkah(rapi)
+    with open(path_langkah(rapi), "rb") as fh:
+        data = fh.read()
+    tg.send_document(
+        chat_id, "langkah-%s.txt" % rapi, data,
+        caption="File langkah rangkaian %s bro. Edit lalu "
+                "kirim balik caption /terimalangkah buat "
+                "pasang." % rapi)
+
+
+def handle_terimalangkah_document(tg, chat_id, document):
+    """File langkah-<nama>.txt caption /terimalangkah: pasang.
+
+    Nama file menentukan rangkaian. File lama disimpan .bak.
+    Isi wajib teks UTF-8, maks 64 KB, minimal satu baris
+    perintah aktif. Rangkaian baru langsung dibuatkan.
+    """
+    file_name = os.path.basename(
+        str(document.get("file_name") or ""))
+    cocok = re.fullmatch(r"langkah-(.+)\.txt", file_name)
+    rapi = nama_rangkaian_valid(cocok.group(1)) if cocok else None
+    if rapi is None:
+        tg.send_message(
+            chat_id,
+            "Terima langkah gagal bro: nama file harus "
+            "langkah-<nama>.txt, contoh langkah-gas.txt. "
+            "Tidak ada yang diganti.")
+        return False
+    if (document.get("file_size") or 0) > 64 * 1024:
+        tg.send_message(chat_id, "Terima langkah gagal: file "
+                                 "terlalu besar. Tidak ada "
+                                 "yang diganti.")
+        return False
+    data = tg.download_file(document["file_id"], 64 * 1024)
+    try:
+        teks = data.decode("utf-8")
+    except UnicodeDecodeError:
+        tg.send_message(chat_id, "Terima langkah gagal: isi "
+                                 "bukan teks. Tidak ada yang "
+                                 "diganti.")
+        return False
+    aktif = [b for b in teks.splitlines()
+             if b.strip() and not b.strip().startswith("#")]
+    if not aktif:
+        tg.send_message(chat_id, "Terima langkah gagal: file "
+                                 "tidak ada perintah aktif. "
+                                 "Tidak ada yang diganti.")
+        return False
+    path = path_langkah(rapi)
+    if os.path.exists(path):
+        with open(path, "rb") as fh:
+            lama = fh.read()
+        with open(path + ".bak", "wb") as fh:
+            fh.write(lama)
+    tmp = path + ".new"
+    with open(tmp, "wb") as fh:
+        fh.write(data)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+    tg.send_message(
+        chat_id,
+        "✅ Langkah %s terpasang bro, %d perintah aktif. "
+        "File lama disimpan langkah-%s.txt.bak. Cek: "
+        "/langkah %s" % (rapi, len(aktif), rapi, rapi),
+        reply_markup=main_menu_keyboard())
+    return True
+
+
+def diagram_langkah(nama):
+    """Alur langkah satu rangkaian jadi teks diagram."""
+    rapi = nama_rangkaian_valid(nama)
+    if rapi is None or not rangkaian_ada(rapi):
+        return None
+    baris_list = baca_langkah(rapi)
+    hasil = ["🧭 Diagram rangkaian %s" % rapi, "MULAI",
+             "  │", "  ▼ buka Worxspace"]
+    for nomor, baris in enumerate(baris_list, 1):
+        jenis, _nilai = parse_langkah(baris)
+        hasil.append("  │")
+        hasil.append("  ▼ %d. [%s] %s" % (nomor, jenis, baris))
+    hasil += ["  │", "  ▼ screenshot + laporan akhir",
+              "SELESAI"]
+    return "\n".join(hasil)
+
+
+def do_diagram(tg, chat_id, arg):
+    """/diagram <nama>: alur langkah rangkaian itu."""
+    nama = str(arg or "").strip() or RANGKAIAN_DEFAULT
+    teks = diagram_langkah(nama)
+    if teks is None:
+        tg.send_message(
+            chat_id,
+            "Formatnya /diagram <nama> bro, contoh: "
+            "/diagram gas. Daftar rangkaian: %s"
+            % ", ".join(daftar_rangkaian()),
+            reply_markup=main_menu_keyboard())
+        return
+    tg.send_message(chat_id, teks,
+                    reply_markup=main_menu_keyboard())
+
+
+def _gb(byte):
+    return "%.1f GB" % (byte / 1024 ** 3)
+
+
+def status_hp():
+    """Baterai, storage, RAM, uptime HP jadi teks."""
+    baris = ["📱 Status HP"]
+    rc, out, _err = run_su("dumpsys battery")
+    if rc == 0:
+        level = re.search(r"level: ([0-9]+)", out)
+        status = re.search(r"status: ([0-9]+)", out)
+        suhu = re.search(r"temperature: ([0-9]+)", out)
+        if level:
+            isi = "🔋 Baterai %s%%" % level.group(1)
+            if status and status.group(1) == "2":
+                isi += " (lagi dicas)"
+            if suhu:
+                isi += ", suhu %.1f°C" % (int(suhu.group(1)) / 10)
+            baris.append(isi)
+    try:
+        pakai = shutil.disk_usage(BASE_DIR)
+        baris.append("💾 Storage bebas %s dari %s"
+                     % (_gb(pakai.free), _gb(pakai.total)))
+    except OSError:
+        pass
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as fh:
+            mem = fh.read()
+        total = re.search(r"MemTotal:\s+([0-9]+)", mem)
+        bebas = re.search(r"MemAvailable:\s+([0-9]+)", mem)
+        if total and bebas:
+            baris.append(
+                "🧠 RAM bebas %s dari %s"
+                % (_gb(int(bebas.group(1)) * 1024),
+                   _gb(int(total.group(1)) * 1024)))
+    except OSError:
+        pass
+    try:
+        with open("/proc/uptime", encoding="utf-8") as fh:
+            detik = float(fh.read().split()[0])
+        baris.append("⏱️ HP nyala %d jam %d menit"
+                     % (detik // 3600, (detik % 3600) // 60))
+    except (OSError, ValueError, IndexError):
+        pass
+    baris.append("🤖 Bot versi %s, rangkaian: %s"
+                 % (VERSI_BOT, ", ".join(daftar_rangkaian())))
+    return "\n".join(baris)
+
+
+def do_statushp(tg, chat_id):
+    """/statushp: baterai, storage, RAM, uptime."""
+    tg.send_message(chat_id, status_hp(),
+                    reply_markup=main_menu_keyboard())
+
+
+def layarmati_aktif(path=None):
+    """Pilihan layar mati habis rangkaian. Default mati."""
+    try:
+        with open(path or LAYARMATI_PATH, encoding="utf-8") as fh:
+            return bool(json.load(fh).get("aktif"))
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def set_layarmati(aktif, path=None):
+    path = path or LAYARMATI_PATH
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump({"aktif": bool(aktif)}, fh)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+    return bool(aktif)
+
+
+def do_layarmati(tg, chat_id, arg):
+    """/layarmati nyala|mati: layar mati sendiri habis kerja."""
+    pilihan = str(arg or "").strip().lower()
+    if pilihan in ("nyala", "on", "hidup"):
+        set_layarmati(True)
+        pesan = ("🌙 Layar mati sendiri NYALA bro. Habis "
+                 "rangkaian selesai/berhenti/gagal dan "
+                 "screenshot terkirim, layar dimatikan.")
+    elif pilihan in ("mati", "off"):
+        set_layarmati(False)
+        pesan = "☀️ Layar mati sendiri MATI bro, layar dibiarkan nyala."
+    else:
+        pesan = ("Layar mati sendiri sekarang %s bro. "
+                 "Ganti: /layarmati nyala atau /layarmati mati."
+                 % ("NYALA" if layarmati_aktif() else "MATI"))
+    tg.send_message(chat_id, pesan,
+                    reply_markup=main_menu_keyboard())
+
+
+def matikan_layar_nanti(jeda=3):
+    """Matikan layar sesudah jeda, di thread terpisah."""
+    def kerja():
+        time.sleep(jeda)
+        run_su("input keyevent 223")  # 223 = tombol sleep
+    threading.Thread(target=kerja, daemon=True).start()
+
+
+def do_rollback(tg, chat_id, before_restart=None,
+                bot_path=BOT_PATH, restart_func=None):
+    """/rollback: balik ke bot.py.bak (versi sebelum update).
+
+    File sekarang jadi bot.py.bak, jadi rollback lagi =
+    balik ke versi ini. Owner-only dicek pemanggil.
+    """
+    bak = bot_path + ".bak"
+    if not os.path.exists(bak):
+        tg.send_message(chat_id, "Belum ada bot.py.bak bro, "
+                                 "tidak ada versi lama buat "
+                                 "balik.")
+        return False
+    with open(bak, "rb") as fh:
+        data = fh.read()
+    ok, reason = validate_update("bot.py", data)
+    if not ok:
+        tg.send_message(chat_id, "Rollback gagal: bot.py.bak "
+                                 "tidak valid (%s). Tidak ada "
+                                 "yang diganti." % reason)
+        return False
+    apply_update(data, bot_path=bot_path)
+    tg.send_message(chat_id, "↩️ Rollback berhasil bro, bot "
+                             "balik ke versi sebelumnya dan "
+                             "restart sekarang. Kirim /versi "
+                             "beberapa detik lagi.")
+    if before_restart is not None:
+        before_restart()
+    sys.stdout.flush()
+    if restart_func is not None:
+        restart_func()
+    else:
+        os.execv(sys.executable, [sys.executable] + sys.argv)
+    return True
+
+
 def parse_langkah(baris):
     """Satu baris file langkah -> (jenis, nilai).
 
@@ -3775,6 +4078,8 @@ def _do_rangkaian_isi(tg, chat_id, langkah=None,
         teks += " Ini screenshot akhirnya."
         _kirim_screenshot_rangkaian(tg, chat_id, teks)
         show_control_menu(tg, chat_id)
+        if layarmati_aktif():
+            matikan_layar_nanti()
         return {"status": status, "berhasil": berhasil,
                 "total": total, "langkah": nomor, "baris": baris}
 
@@ -5739,6 +6044,21 @@ def handle_command(tg, chat_id, text, before_restart=None):
     if cmd == "hapusrangkaian":
         do_hapusrangkaian(tg, chat_id, arg)
         return
+    if cmd == "kirimlangkah":
+        do_kirimlangkah(tg, chat_id, arg)
+        return
+    if cmd == "diagram":
+        do_diagram(tg, chat_id, arg)
+        return
+    if cmd == "statushp":
+        do_statushp(tg, chat_id)
+        return
+    if cmd == "layarmati":
+        do_layarmati(tg, chat_id, arg)
+        return
+    if cmd == "rollback":
+        do_rollback(tg, chat_id, before_restart=before_restart)
+        return
     if cmd == "jadwal":
         do_jadwal(tg, chat_id)
         return
@@ -5823,6 +6143,14 @@ def process_update(tg, owner_id, update, before_restart=None,
         return
     document = message.get("document") or {}
     try:
+        if document and parse_command(
+                message.get("caption") or "")[0] == "terimalangkah":
+            if sender != owner_id:
+                tg.send_message(chat_id, "Pasang file langkah "
+                                         "hanya boleh owner.")
+                return
+            handle_terimalangkah_document(tg, chat_id, document)
+            return
         if document and is_update_caption(message.get("caption")):
             if sender != owner_id:
                 # Controller kedua boleh kontrol, tapi ganti kode bot
@@ -5835,7 +6163,7 @@ def process_update(tg, owner_id, update, before_restart=None,
             return
         if not text:
             return
-        if parse_command(text)[0] == "updateonline" \
+        if parse_command(text)[0] in ("updateonline", "rollback") \
                 and sender != owner_id:
             tg.send_message(chat_id, "Update bot hanya boleh owner.")
             return
