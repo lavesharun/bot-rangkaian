@@ -115,7 +115,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # Versi bot: tampil di /start dan /versi. Ini bukti update
 # benar-benar masuk di HP (bandingkan tulisan ini sesudah
 # pencet Update Online / kirim bot.py caption /update).
-VERSI_BOT = "2026-12-16-hapuskolom4"
+VERSI_BOT = "2026-12-16-hapuskolom5"
 # config.json diisi user sendiri di HP: bot_token + owner_id.
 # Token tidak pernah ditulis di file ini dan tidak pernah dicetak.
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
@@ -4092,6 +4092,18 @@ def ketik_teks(teks, elemen=None, tap=None, run=None, tidur=None):
     return kolom
 
 
+def cek_batal():
+    """Lempar AksiDibatalkan kalau user pencet Batalkan.
+
+    Dipanggil di loop panjang (hapus kolom, ketik) supaya
+    tombol Batalkan benar-benar menghentikan di tengah,
+    bukan cuma pas bot kirim pesan berikutnya.
+    """
+    event = globals().get("aksi_batal_event")
+    if event is not None and event.is_set():
+        raise AksiDibatalkan()
+
+
 def hapus_isi_kolom(elemen=None, tap=None, run=None, tidur=None,
                     baca=None):
     """Kosongkan kolom teks di layar. Kembalikan elemen kolomnya.
@@ -4127,12 +4139,14 @@ def hapus_isi_kolom(elemen=None, tap=None, run=None, tidur=None,
     tap(x, y)
     tidur(0.5)
     for _putaran in range(3):
+        cek_batal()
         isi = str(kolom.get("tulisan") or "")
         if not isi:
             return kolom
         # Tahan lama di kolom: geser dari titik ke titik
         # yang sama selama 900 ms = long press.
-        run("input swipe %d %d %d %d 900" % (x, y, x, y))
+        run("input touchscreen swipe %d %d %d %d 1200"
+            % (x, y, x, y))
         tidur(1)
         pilih = None
         try:
@@ -4160,9 +4174,11 @@ def hapus_isi_kolom(elemen=None, tap=None, run=None, tidur=None,
             tidur(0.5)
             run("input keyevent --longpress 67")
             for _ in range(len(isi) + 10):
+                cek_batal()
                 run("input keyevent 67")
             run("input keyevent --longpress 112")
             for _ in range(len(isi) + 10):
+                cek_batal()
                 run("input keyevent 112")
         tidur(0.5)
         try:
