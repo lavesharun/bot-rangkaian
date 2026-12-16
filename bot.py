@@ -115,7 +115,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # Versi bot: tampil di /start dan /versi. Ini bukti update
 # benar-benar masuk di HP (bandingkan tulisan ini sesudah
 # pencet Update Online / kirim bot.py caption /update).
-VERSI_BOT = "2026-12-16-tahan"
+VERSI_BOT = "2026-12-16-klik2"
 # config.json diisi user sendiri di HP: bot_token + owner_id.
 # Token tidak pernah ditulis di file ini dan tidak pernah dicetak.
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
@@ -4143,10 +4143,12 @@ def hapus_isi_kolom(elemen=None, tap=None, run=None, tidur=None,
         isi = str(kolom.get("tulisan") or "")
         if not isi:
             return kolom
-        # Tahan lama di kolom: geser dari titik ke titik
-        # yang sama selama 900 ms = long press.
-        run("input touchscreen swipe %d %d %d %d 1200"
-            % (x, y, x, y))
+        # Klik 2x di kolom: kata kepilih + menu
+        # "Pilih semua" muncul (tahan lama tidak jalan
+        # di HP user, klik 2x cara cadangannya).
+        tap(x, y)
+        tidur(0.15)
+        tap(x, y)
         tidur(1)
         pilih = None
         try:
@@ -6665,21 +6667,22 @@ def handle_command(tg, chat_id, text, before_restart=None,
             return
         x, y = titik
         tg.send_message(
-            chat_id, "Lagi tahan lama %s..." % nama_titik)
+            chat_id, "Lagi klik 2x %s..." % nama_titik)
         wake_screen()
         cek_batal()
-        run_su("input touchscreen swipe %d %d %d %d 1200"
-               % (x, y, x, y))
+        tap_screen(x, y)
+        time.sleep(0.15)
+        tap_screen(x, y)
         time.sleep(get_screenshot_delay())
         try:
             tg.send_photo(
                 chat_id, screenshot_bytes(),
-                "Sudah ditahan lama %s bro. Ini hasilnya."
+                "Sudah diklik 2x %s bro. Ini hasilnya."
                 % nama_titik)
         except Exception as exc:
             tg.send_message(
                 chat_id,
-                "Sudah ditahan lama %s bro.\n"
+                "Sudah diklik 2x %s bro.\n"
                 "Screenshot gagal: %s" % (nama_titik, exc))
         show_main_menu(tg, chat_id)
         return
