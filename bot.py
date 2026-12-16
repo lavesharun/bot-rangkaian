@@ -115,7 +115,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # Versi bot: tampil di /start dan /versi. Ini bukti update
 # benar-benar masuk di HP (bandingkan tulisan ini sesudah
 # pencet Update Online / kirim bot.py caption /update).
-VERSI_BOT = "2026-12-16-menu-rapi"
+VERSI_BOT = "2026-12-16-menu-rapi2"
 # config.json diisi user sendiri di HP: bot_token + owner_id.
 # Token tidak pernah ditulis di file ini dan tidak pernah dicetak.
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
@@ -2307,15 +2307,15 @@ def do_update_online(tg, chat_id, before_restart=None, url=None,
 # penanda validasi /update: jangan dihapus, nanti update ditolak.
 MENU = ("Bot rangkaian Siluman\n"
         "Versi bot: " + VERSI_BOT + "\n\n"
-        "▶️ Jalan Rangkaian — jalanin langkah sekarang\n"
-        "🕐 Jadwal — lihat jadwal\n"
-        "➕ Tambah Jadwal — jadwal baru\n"
-        "👤 Ganti Profil — pilih profil\n"
-        "📸 Screenshot — foto layar HP\n"
-        "⏸️ Jadwal Mati/Nyala\n"
-        "🔄 Update Online\n\n"
-        "Perintah lain: /bantuan\n"
-        "Simpan login baru: /simpanuser")
+        "/rangkaian — jalanin langkah sekarang\n"
+        "/jadwal — lihat jadwal\n"
+        "/tambahjadwal — jadwal baru\n"
+        "/ganti — pilih profil\n"
+        "/screenshot — foto layar HP\n"
+        "/jadwalmati /jadwalnyala\n"
+        "/updateonline — update bot\n\n"
+        "/simpanuser — simpan login baru\n"
+        "/bantuan — semua perintah")
 
 BANTUAN = (
     "Bantuan bot rangkaian Siluman\n\n"
