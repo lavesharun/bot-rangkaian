@@ -115,7 +115,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # Versi bot: tampil di /start dan /versi. Ini bukti update
 # benar-benar masuk di HP (bandingkan tulisan ini sesudah
 # pencet Update Online / kirim bot.py caption /update).
-VERSI_BOT = "2026-12-16-ketik"
+VERSI_BOT = "2026-12-16-hapuskolom"
 # config.json diisi user sendiri di HP: bot_token + owner_id.
 # Token tidak pernah ditulis di file ini dan tidak pernah dicetak.
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
@@ -4092,6 +4092,43 @@ def ketik_teks(teks, elemen=None, tap=None, run=None, tidur=None):
     return kolom
 
 
+def hapus_isi_kolom(elemen=None, tap=None, run=None, tidur=None):
+    """Kosongkan kolom teks di layar. Kembalikan elemen kolomnya.
+
+    Kolom dicari + dipencet seperti ketik_teks, lalu pilih
+    semua (Ctrl+A) dan hapus (Del). Ctrl+A tidak mempan di
+    sebagian aplikasi, jadi sesudahnya Del ditekan berulang
+    sebagai cadangan. Kolom ambigu/tidak ketemu = lempar
+    RuntimeError, tidak hapus apa-apa.
+    """
+    tap = tap or tap_screen
+    run = run or run_su
+    tidur = tidur or time.sleep
+    if elemen is None:
+        elemen = baca_struktur()
+    kolom = cari_kolom_teks(elemen)
+    if kolom is None:
+        ada = [e for e in elemen if e.get("kelas") == "EditText"]
+        if ada:
+            raise RuntimeError(
+                "kolom teksnya ada %d dan tidak ada yang lagi "
+                "fokus, bot tidak nebak kolom mana. Pencet "
+                "kolomnya dulu pakai /tandai atau /pencet, "
+                "baru /hapuskolom." % len(ada))
+        raise RuntimeError(
+            "kolom teks tidak ketemu di struktur layar, "
+            "tidak ada yang dihapus.")
+    x, y = kolom["tengah"]
+    tap(x, y)
+    tidur(0.5)
+    run("input keycombination 113 29")  # Ctrl+A pilih semua
+    tidur(0.3)
+    run("input keyevent 67")  # Del
+    for _ in range(30):
+        run("input keyevent 67")
+    return kolom
+
+
 def tunggu_teks_layar(kata, timeout=60, interval=3, baca=None,
                       baca_ocr=None, tidur=None, sekarang=None,
                       titik=None, baca_ocr_area=None,
@@ -6333,6 +6370,7 @@ def handle_callback(tg, callback, before_restart=None):
 AKSI_ASYNC = frozenset((
     "tandai", "pencet", "tap", "tap%", "ocr", "struktur",
     "screenshot", "buka", "masuk", "pres", "absen", "ketik",
+    "hapuskolom",
     "masukpres", "laporan", "addlaporan", "cekpoin",
     "ocrangka", "izin", "back",
 ))
@@ -6532,6 +6570,26 @@ def handle_command(tg, chat_id, text, before_restart=None,
                 "Lihat nama tombol di layar pakai /struktur.")
             return
         do_pencet(tg, chat_id, arg.strip())
+        return
+    if cmd == "hapuskolom":
+        tg.send_message(chat_id, "Lagi hapus isi kolom teks...")
+        wake_screen()
+        try:
+            hapus_isi_kolom()
+        except Exception as exc:
+            tg.send_message(chat_id, "Hapus kolom gagal: %s" % exc,
+                            reply_markup=main_menu_keyboard())
+            return
+        time.sleep(get_screenshot_delay())
+        try:
+            tg.send_photo(chat_id, screenshot_bytes(),
+                          "Isi kolom sudah dihapus bro.")
+        except Exception as exc:
+            tg.send_message(
+                chat_id,
+                "Isi kolom sudah dihapus bro.\n"
+                "Screenshot gagal: %s" % exc)
+        show_main_menu(tg, chat_id)
         return
     if cmd == "ketik":
         if not arg:
@@ -6828,6 +6886,7 @@ DAFTAR_PERINTAH_MENU = [
     ("pencet", "Pencet tombol pakai namanya"),
     ("tap", "Pencet titik x y"),
     ("ketik", "Ketik teks ke kolom di layar"),
+    ("hapuskolom", "Hapus isi kolom teks di layar"),
     ("ocr", "Baca tulisan di layar"),
     ("struktur", "Baca daftar tombol di layar"),
     ("buka", "Buka Worxspace"),
