@@ -115,7 +115,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # Versi bot: tampil di /start dan /versi. Ini bukti update
 # benar-benar masuk di HP (bandingkan tulisan ini sesudah
 # pencet Update Online / kirim bot.py caption /update).
-VERSI_BOT = "2026-12-16-hapuskolom2"
+VERSI_BOT = "2026-12-16-hapuskolom3"
 # config.json diisi user sendiri di HP: bot_token + owner_id.
 # Token tidak pernah ditulis di file ini dan tidak pernah dicetak.
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
@@ -4132,9 +4132,19 @@ def hapus_isi_kolom(elemen=None, tap=None, run=None, tidur=None,
         run("input keycombination 113 29")  # Ctrl+A pilih semua
         tidur(0.3)
         run("input keyevent 67")  # Del
+        # Kursor bisa di tengah teks (kolom dipencet di
+        # tengah): pindah ke ujung dulu, hapus ke kiri
+        # sampai habis, lalu hapus ke kanan (forward
+        # delete) buat sisa di kanan kursor.
+        run("input keyevent 123")  # MOVE_END ke ujung teks
+        tidur(0.3)
         run("input keyevent --longpress 67")  # tahan hapus
         for _ in range(len(isi) + 10):
             run("input keyevent 67")
+        run("input keyevent 122")  # MOVE_HOME ke awal teks
+        tidur(0.3)
+        for _ in range(len(isi) + 10):
+            run("input keyevent 112")  # forward delete
         tidur(0.5)
         try:
             kolom_baru = cari_kolom_teks(baca())
