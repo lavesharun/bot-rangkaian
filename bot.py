@@ -115,7 +115,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # Versi bot: tampil di /start dan /versi. Ini bukti update
 # benar-benar masuk di HP (bandingkan tulisan ini sesudah
 # pencet Update Online / kirim bot.py caption /update).
-VERSI_BOT = "2026-12-16-hapuskolom"
+VERSI_BOT = "2026-12-16-hapuskolom2"
 # config.json diisi user sendiri di HP: bot_token + owner_id.
 # Token tidak pernah ditulis di file ini dan tidak pernah dicetak.
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
@@ -4092,20 +4092,24 @@ def ketik_teks(teks, elemen=None, tap=None, run=None, tidur=None):
     return kolom
 
 
-def hapus_isi_kolom(elemen=None, tap=None, run=None, tidur=None):
+def hapus_isi_kolom(elemen=None, tap=None, run=None, tidur=None,
+                    baca=None):
     """Kosongkan kolom teks di layar. Kembalikan elemen kolomnya.
 
-    Kolom dicari + dipencet seperti ketik_teks, lalu pilih
-    semua (Ctrl+A) dan hapus (Del). Ctrl+A tidak mempan di
-    sebagian aplikasi, jadi sesudahnya Del ditekan berulang
-    sebagai cadangan. Kolom ambigu/tidak ketemu = lempar
-    RuntimeError, tidak hapus apa-apa.
+    Panjang isi dibaca dulu dari struktur, jadi hapusnya
+    sebanyak huruf yang ada (isi panjang tetap habis).
+    Urutan: pencet kolom, Ctrl+A + Del (kalau aplikasi
+    terima, langsung kosong), tahan lama backspace, lalu
+    Del sebanyak sisa huruf. Sesudahnya struktur dibaca
+    ulang; masih ada isi = ulangi, maks 3 putaran.
+    Kolom ambigu/tidak ketemu = lempar RuntimeError.
     """
     tap = tap or tap_screen
     run = run or run_su
     tidur = tidur or time.sleep
+    baca = baca or baca_struktur
     if elemen is None:
-        elemen = baca_struktur()
+        elemen = baca()
     kolom = cari_kolom_teks(elemen)
     if kolom is None:
         ada = [e for e in elemen if e.get("kelas") == "EditText"]
@@ -4121,11 +4125,28 @@ def hapus_isi_kolom(elemen=None, tap=None, run=None, tidur=None):
     x, y = kolom["tengah"]
     tap(x, y)
     tidur(0.5)
-    run("input keycombination 113 29")  # Ctrl+A pilih semua
-    tidur(0.3)
-    run("input keyevent 67")  # Del
-    for _ in range(30):
-        run("input keyevent 67")
+    for _putaran in range(3):
+        isi = str(kolom.get("tulisan") or "")
+        if not isi:
+            return kolom
+        run("input keycombination 113 29")  # Ctrl+A pilih semua
+        tidur(0.3)
+        run("input keyevent 67")  # Del
+        run("input keyevent --longpress 67")  # tahan hapus
+        for _ in range(len(isi) + 10):
+            run("input keyevent 67")
+        tidur(0.5)
+        try:
+            kolom_baru = cari_kolom_teks(baca())
+        except Exception:
+            return kolom
+        if kolom_baru is None:
+            return kolom
+        kolom = kolom_baru
+    if str(kolom.get("tulisan") or ""):
+        raise RuntimeError(
+            "isi kolom masih sisa sesudah 3x hapus bro, "
+            "coba /hapuskolom sekali lagi.")
     return kolom
 
 
