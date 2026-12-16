@@ -115,7 +115,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # Versi bot: tampil di /start dan /versi. Ini bukti update
 # benar-benar masuk di HP (bandingkan tulisan ini sesudah
 # pencet Update Online / kirim bot.py caption /update).
-VERSI_BOT = "2026-12-16-menu-rapi2"
+VERSI_BOT = "2026-12-16-menu-rapi3"
 # config.json diisi user sendiri di HP: bot_token + owner_id.
 # Token tidak pernah ditulis di file ini dan tidak pernah dicetak.
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
@@ -2367,6 +2367,15 @@ BANTUAN = (
     "Tombol Update Online / /updateonline\n"
     "/rollback — balik versi sebelumnya\n\n"
     "Bot ini owner-only.")
+
+
+def show_main_menu(tg, chat_id):
+    """Menu utama /start: teks pendek + 7 tombol."""
+    tg.send_message(chat_id, MENU,
+                    reply_markup=main_menu_keyboard())
+    tg.send_message(chat_id, "Pilih tombolnya bro:",
+                    reply_markup=reply_menu_keyboard())
+
 
 def show_control_menu(tg, chat_id):
     """Menu Kontrol Aplikasi saja, tanpa pilihan ganti device."""
