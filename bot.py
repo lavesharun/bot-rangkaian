@@ -115,7 +115,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # Versi bot: tampil di /start dan /versi. Ini bukti update
 # benar-benar masuk di HP (bandingkan tulisan ini sesudah
 # pencet Update Online / kirim bot.py caption /update).
-VERSI_BOT = "2026-12-16-klik2cepat"
+VERSI_BOT = "2026-12-16-klik3tahan"
 # config.json diisi user sendiri di HP: bot_token + owner_id.
 # Token tidak pernah ditulis di file ini dan tidak pernah dicetak.
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
@@ -2235,8 +2235,15 @@ def download_update_online(url):
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme != "https" or not parsed.netloc:
         raise ValueError("update_url harus link https:// yang benar")
+    # Anti-cache: GitHub raw suka menyajikan versi lama
+    # beberapa menit. Tambah penanda waktu di link +
+    # header no-cache biar selalu dapat file terbaru.
+    pisah = "&" if "?" in url else "?"
+    url = "%s%st=%d" % (url, pisah, int(time.time()))
     request = urllib.request.Request(
-        url, headers={"User-Agent": "bot-rangkaian-update"})
+        url, headers={"User-Agent": "bot-rangkaian-update",
+                      "Cache-Control": "no-cache",
+                      "Pragma": "no-cache"})
     try:
         with urllib.request.urlopen(request, timeout=30) as resp:
             return resp.read(MAX_UPDATE_BYTES + 1)
@@ -6668,21 +6675,21 @@ def handle_command(tg, chat_id, text, before_restart=None,
             return
         x, y = titik
         tg.send_message(
-            chat_id, "Lagi klik 2x %s..." % nama_titik)
+            chat_id, "Lagi klik 3x %s..." % nama_titik)
         wake_screen()
         cek_batal()
-        run_su("input tap %d %d; input tap %d %d"
-               % (x, y, x, y))
+        run_su("input tap %d %d; input tap %d %d; "
+               "input tap %d %d" % (x, y, x, y, x, y))
         time.sleep(get_screenshot_delay())
         try:
             tg.send_photo(
                 chat_id, screenshot_bytes(),
-                "Sudah diklik 2x %s bro. Ini hasilnya."
+                "Sudah diklik 3x %s bro. Ini hasilnya."
                 % nama_titik)
         except Exception as exc:
             tg.send_message(
                 chat_id,
-                "Sudah diklik 2x %s bro.\n"
+                "Sudah diklik 3x %s bro.\n"
                 "Screenshot gagal: %s" % (nama_titik, exc))
         show_main_menu(tg, chat_id)
         return
