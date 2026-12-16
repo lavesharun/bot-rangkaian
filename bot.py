@@ -115,7 +115,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # Versi bot: tampil di /start dan /versi. Ini bukti update
 # benar-benar masuk di HP (bandingkan tulisan ini sesudah
 # pencet Update Online / kirim bot.py caption /update).
-VERSI_BOT = "2026-12-16-hapuskolom3"
+VERSI_BOT = "2026-12-16-hapuskolom4"
 # config.json diisi user sendiri di HP: bot_token + owner_id.
 # Token tidak pernah ditulis di file ini dan tidak pernah dicetak.
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
@@ -4096,11 +4096,12 @@ def hapus_isi_kolom(elemen=None, tap=None, run=None, tidur=None,
                     baca=None):
     """Kosongkan kolom teks di layar. Kembalikan elemen kolomnya.
 
-    Panjang isi dibaca dulu dari struktur, jadi hapusnya
-    sebanyak huruf yang ada (isi panjang tetap habis).
-    Urutan: pencet kolom, Ctrl+A + Del (kalau aplikasi
-    terima, langsung kosong), tahan lama backspace, lalu
-    Del sebanyak sisa huruf. Sesudahnya struktur dibaca
+    Cara manusia: tahan lama di kolomnya sampai menu
+    "Pilih semua / Select all" muncul, pencet itu, lalu
+    hapus. Menu tidak muncul (aplikasi beda) = cadangan
+    hapus dua arah dari posisi kursor: tahan hapus ke
+    kiri + Del sebanyak huruf, lalu forward delete ke
+    kanan sebanyak huruf. Sesudahnya struktur dibaca
     ulang; masih ada isi = ulangi, maks 3 putaran.
     Kolom ambigu/tidak ketemu = lempar RuntimeError.
     """
@@ -4129,22 +4130,40 @@ def hapus_isi_kolom(elemen=None, tap=None, run=None, tidur=None,
         isi = str(kolom.get("tulisan") or "")
         if not isi:
             return kolom
-        run("input keycombination 113 29")  # Ctrl+A pilih semua
-        tidur(0.3)
-        run("input keyevent 67")  # Del
-        # Kursor bisa di tengah teks (kolom dipencet di
-        # tengah): pindah ke ujung dulu, hapus ke kiri
-        # sampai habis, lalu hapus ke kanan (forward
-        # delete) buat sisa di kanan kursor.
-        run("input keyevent 123")  # MOVE_END ke ujung teks
-        tidur(0.3)
-        run("input keyevent --longpress 67")  # tahan hapus
-        for _ in range(len(isi) + 10):
-            run("input keyevent 67")
-        run("input keyevent 122")  # MOVE_HOME ke awal teks
-        tidur(0.3)
-        for _ in range(len(isi) + 10):
-            run("input keyevent 112")  # forward delete
+        # Tahan lama di kolom: geser dari titik ke titik
+        # yang sama selama 900 ms = long press.
+        run("input swipe %d %d %d %d 900" % (x, y, x, y))
+        tidur(1)
+        pilih = None
+        try:
+            layar = baca()
+        except Exception:
+            layar = []
+        for nama in ("Pilih semua", "Select all",
+                     "Pilih Semua", "SELECT ALL"):
+            ketemu = cari_elemen_struktur(layar, nama)
+            ketemu = [e for e in ketemu if e.get("tengah")]
+            if ketemu:
+                pilih = ketemu[0]
+                break
+        if pilih is not None:
+            px, py = pilih["tengah"]
+            tap(px, py)
+            tidur(0.5)
+            run("input keyevent 67")  # hapus yang kepilih
+        else:
+            # Menu tidak muncul: tutup menu apa pun yang
+            # mungkin kebuka, lalu hapus dua arah.
+            run("input keyevent 4")  # Back
+            tidur(0.5)
+            tap(x, y)
+            tidur(0.5)
+            run("input keyevent --longpress 67")
+            for _ in range(len(isi) + 10):
+                run("input keyevent 67")
+            run("input keyevent --longpress 112")
+            for _ in range(len(isi) + 10):
+                run("input keyevent 112")
         tidur(0.5)
         try:
             kolom_baru = cari_kolom_teks(baca())
@@ -4153,6 +4172,7 @@ def hapus_isi_kolom(elemen=None, tap=None, run=None, tidur=None,
         if kolom_baru is None:
             return kolom
         kolom = kolom_baru
+        x, y = kolom["tengah"]
     if str(kolom.get("tulisan") or ""):
         raise RuntimeError(
             "isi kolom masih sisa sesudah 3x hapus bro, "
