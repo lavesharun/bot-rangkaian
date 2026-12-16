@@ -81,6 +81,12 @@
 #        storage otomatis, izin per orang lewat config
 #        "izin", /pasangboot Termux:Boot, /kalibrasi titik
 #        persen. Menu tetap 7 tombol.
+#  20. simpanuser (2026-12-16) <- /simpanuser [nama]: copy
+#        shared_prefs Worxspace AKTIF (habis login manual)
+#        ke folder bundle profil Siluman pilihan. Bundle
+#        lama tidak ditimpa tanpa konfirmasi tombol, dan
+#        tetap disimpan sebagai shared_prefs.bak-<waktu>.
+#        Owner saja. Siluman v2.28 tidak diubah.
 # Komentar diawali tanda #. Baris komentar tidak dijalankan Python,
 # jadi aman dibaca/ditambah. Hati-hati cuma sama baris tanpa #.
 
@@ -109,7 +115,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # Versi bot: tampil di /start dan /versi. Ini bukti update
 # benar-benar masuk di HP (bandingkan tulisan ini sesudah
 # pencet Update Online / kirim bot.py caption /update).
-VERSI_BOT = "2026-12-16-batch3"
+VERSI_BOT = "2026-12-16-simpanuser"
 # config.json diisi user sendiri di HP: bot_token + owner_id.
 # Token tidak pernah ditulis di file ini dan tidak pernah dicetak.
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
@@ -1023,6 +1029,145 @@ def switch_profile(profile):
         raise RuntimeError("copy bendel gagal (rc=%d) %s"
                            % (rc, err.strip()[:200]))
     return False, count
+
+
+def simpan_bundle_dari_worxspace(profile):
+    """Copy shared_prefs Worxspace aktif ke bundle profil ini.
+
+    Buat profil baru yang bundle-nya masih kosong: user login
+    manual dulu di Worxspace, lalu fungsi ini menyimpan
+    shared_prefs aktifnya jadi bundle profil pilihan.
+    Worxspace di-force-stop dulu biar file prefs selesai
+    ditulis. Bundle lama (kalau ada) digeser jadi
+    shared_prefs.bak-<waktu>, tidak dihapus. Kepemilikan +
+    konteks SELinux disamakan dengan data Siluman.
+    Kembalikan (jumlah_file, nama_backup_atau_None).
+    """
+    profile_id = str(profile.get("id") or "")
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", profile_id):
+        raise RuntimeError("id profil tidak aman: %s" % profile_id)
+    siluman_uid = package_uid(SILUMAN_PKG)
+    if siluman_uid <= 10000:
+        raise RuntimeError("uid Siluman tidak terbaca, berhenti "
+                           "sebelum data disentuh")
+    run_su("am force-stop " + WORXSPACE_PKG)
+    time.sleep(1)
+    rc, out, _err = run_su(
+        "find %s -type f 2>/dev/null | wc -l"
+        % shell_quote(DEST_PREFS))
+    jumlah = int(out.strip()) if rc == 0 and \
+        out.strip().isdigit() else 0
+    if jumlah == 0:
+        raise RuntimeError(
+            "shared_prefs Worxspace kosong bro. Login manual "
+            "dulu di Worxspace sampai masuk beranda, baru "
+            "/simpanuser lagi.")
+    tujuan = "%s/%s/shared_prefs" % (LOGINS_DIR, profile_id)
+    cap = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    backup = tujuan + ".bak-" + cap
+    lines = [
+        "mkdir -p %s" % shell_quote(
+            "%s/%s" % (LOGINS_DIR, profile_id)),
+        "if [ -d %s ]; then mv %s %s; fi"
+        % (shell_quote(tujuan), shell_quote(tujuan),
+           shell_quote(backup)),
+        "mkdir -p %s" % shell_quote(tujuan),
+        "cp -r %s/. %s/" % (shell_quote(DEST_PREFS),
+                            shell_quote(tujuan)),
+        "chown -R %d %s" % (siluman_uid, shell_quote(
+            "%s/%s" % (LOGINS_DIR, profile_id))),
+        "chmod -R 771 %s" % shell_quote(tujuan),
+        "CTX=$(ls -Zd /data/data/%s | awk '{print $1}')"
+        % SILUMAN_PKG,
+        'chcon -R "$CTX" %s' % shell_quote(
+            "%s/%s" % (LOGINS_DIR, profile_id)),
+        "restorecon -R %s" % shell_quote(
+            "%s/%s" % (LOGINS_DIR, profile_id)),
+    ]
+    rc, _out, err = run_su("\n".join(lines) + "\n", timeout=120)
+    if rc != 0:
+        raise RuntimeError("copy bundle gagal (rc=%d) %s"
+                           % (rc, err.strip()[:200]))
+    _src, _legacy, tersimpan = bundle_source(profile_id)
+    if tersimpan == 0:
+        raise RuntimeError(
+            "copy selesai tapi bundle tujuan tetap kosong, "
+            "cek folder bundle profil ini di MT Manager")
+    ada_backup = run_su("test -d %s" % shell_quote(backup))[0] == 0
+    return tersimpan, (backup if ada_backup else None)
+
+
+def do_simpanuser(tg, chat_id, arg, paksa=False):
+    """/simpanuser [nama]: simpan login aktif ke bundle profil.
+
+    Tanpa nama: tombol pilihan profil. Bundle sudah ada isi
+    dan belum paksa: tanya konfirmasi timpa dulu.
+    """
+    state = load_state()
+    if not str(arg or "").strip():
+        rows = []
+        for profile in state["profiles"]:
+            _src, _legacy, count = bundle_source(profile["id"])
+            label = "💾 %s (%s)" % (
+                profile.get("name"),
+                "bendel %d file" % count if count
+                else "bendel kosong")
+            rows.append([{"text": label,
+                          "callback_data":
+                              "simpanuser:" + str(profile["id"])}])
+        tg.send_message(
+            chat_id,
+            "💾 Simpan login Worxspace aktif ke bundle profil "
+            "mana bro? Pastikan sudah login manual akun itu "
+            "di Worxspace sampai beranda. Pencet namanya:",
+            reply_markup={"inline_keyboard": rows})
+        return
+    profile, problem = find_profile(state["profiles"], arg)
+    if profile is None:
+        # arg bisa id profil dari tombol.
+        profile = next(
+            (x for x in state["profiles"]
+             if str(x.get("id")) == str(arg).strip()), None)
+    if profile is None:
+        tg.send_message(chat_id, "Gagal: " + str(problem),
+                        reply_markup=main_menu_keyboard())
+        return
+    _src, _legacy, count = bundle_source(profile["id"])
+    if count and not paksa:
+        keyboard = {"inline_keyboard": [[
+            {"text": "💾 Ya, timpa bundle %s" % profile.get("name"),
+             "callback_data": "timpabundle:" + str(profile["id"])},
+            {"text": "❌ Batal",
+             "callback_data": "aksi:batalrangkaian"},
+        ]]}
+        tg.send_message(
+            chat_id,
+            "Bundle %s sudah ada isinya bro (%d file). Timpa "
+            "dengan login Worxspace aktif sekarang? Bundle "
+            "lama tetap disimpan sebagai cadangan "
+            "shared_prefs.bak-<waktu>."
+            % (profile.get("name"), count),
+            reply_markup=keyboard)
+        return
+    tg.send_message(
+        chat_id,
+        "💾 Lagi simpan login aktif ke bundle %s bro, "
+        "Worxspace ditutup dulu sebentar..."
+        % profile.get("name"))
+    try:
+        jumlah, backup = simpan_bundle_dari_worxspace(profile)
+    except Exception as exc:
+        tg.send_message(chat_id, "Simpan bundle gagal: %s" % exc,
+                        reply_markup=main_menu_keyboard())
+        return
+    pesan = ("✅ Bundle %s tersimpan bro, %d file. Sekarang "
+             "profil ini bisa diganti seperti yang lain: "
+             "/ganti %s" % (profile.get("name"), jumlah,
+                            profile.get("name")))
+    if backup:
+        pesan += "\nBundle lama dicadangkan di %s" % backup
+    tg.send_message(chat_id, pesan,
+                    reply_markup=main_menu_keyboard())
 
 
 def worxspace_sudah_di_depan():
@@ -2184,7 +2329,8 @@ MENU = ("Bot rangkaian Siluman\nVersi bot: " + VERSI_BOT + "\n\n"
         "(bawaan masuk/gas/turu tidak bisa), "
         "/kirimlangkah <nama> kirim file langkah, "
         "/diagram <nama> alur, /statushp, /layarmati, "
-        "/rollback, /ocrangka, /kalibrasi, /pasangboot. "
+        "/rollback, /ocrangka, /kalibrasi, /pasangboot, "
+        "/simpanuser. "
         "Rangkaian "
         "jalan bisa distop tombol ⏹️ Stop Rangkaian / /stop.\n"
         "Tambah jadwal tiap hari: /tambahjadwal 04:16 "
@@ -2281,7 +2427,10 @@ BANTUAN = (
     "tabel titik persen. /pasangboot bot nyala sendiri "
     "habis HP restart (perlu Termux:Boot). Notif baterai "
     "<=20% dan storage <1GB otomatis. Izin per orang: "
-    "config izin {id: [perintah]}.\n"
+    "config izin {id: [perintah]}. /simpanuser [nama] "
+    "simpan login Worxspace aktif (habis login manual) ke "
+    "bundle profil baru; bundle lama tidak ditimpa tanpa "
+    "konfirmasi dan dicadangkan shared_prefs.bak-<waktu>.\n"
     "Gerakan di langkah: geser/swipe x1 y1 x2 y2 [ms], "
     "tahan/longpress x y [ms], doubletap/tap2/2tap x y, "
     "back/kembali, home/beranda, recent/terbaru. Titik "
@@ -2779,6 +2928,7 @@ RANGKAIAN_TERLARANG = frozenset((
     "hapusrangkaian", "kirimlangkah", "terimalangkah",
     "diagram", "statushp", "rollback", "layarmati",
     "ocrangka", "logangka", "pasangboot", "kalibrasi",
+    "simpanuser",
     "versi",
     "start", "bantuan", "help", "update", "updateonline",
 ))
@@ -5939,6 +6089,17 @@ def handle_callback(tg, callback, before_restart=None):
             callback_id, "▶️ Rangkaian %s..." % pilihan)
         do_rangkaian(tg, chat_id, nama_rangkaian=pilihan)
         return
+    if data.startswith("simpanuser:") or \
+            data.startswith("timpabundle:"):
+        if chat_id is None:
+            if callback_id:
+                tg.answer_callback_query(
+                    callback_id, "Pilihan tidak dikenal.")
+            return
+        tg.answer_callback_query(callback_id, "💾 Simpan bundle...")
+        do_simpanuser(tg, chat_id, data.split(":", 1)[1],
+                      paksa=data.startswith("timpabundle:"))
+        return
     if data.startswith("hapusrangkaian:"):
         if chat_id is None:
             if callback_id:
@@ -6205,6 +6366,9 @@ def handle_command(tg, chat_id, text, before_restart=None,
         lines.append("\nGanti: /ganti <nama>")
         tg.send_message(chat_id, "\n".join(lines))
         return
+    if cmd == "simpanuser":
+        do_simpanuser(tg, chat_id, arg)
+        return
     if cmd == "ganti":
         if not arg:
             show_ganti_choices(tg, chat_id)
@@ -6417,6 +6581,15 @@ def process_update(tg, owner_id, update, before_restart=None,
                 print("Tombol dari ID %s diabaikan (bukan owner)."
                       % sender, flush=True)
             return
+        if str(callback.get("data") or "").startswith(
+                ("simpanuser:", "timpabundle:")) and \
+                sender != owner_id:
+            chat_id = ((callback.get("message") or {})
+                       .get("chat") or {}).get("id")
+            if chat_id is not None:
+                tg.send_message(chat_id,
+                                "Simpan bundle hanya boleh owner.")
+            return
         if data_is_update_online(callback) and sender != owner_id:
             chat_id = ((callback.get("message") or {})
                        .get("chat") or {}).get("id")
@@ -6470,7 +6643,8 @@ def process_update(tg, owner_id, update, before_restart=None,
             return
         if not text:
             return
-        if parse_command(text)[0] in ("updateonline", "rollback") \
+        if parse_command(text)[0] in ("updateonline", "rollback",
+                                      "simpanuser") \
                 and sender != owner_id:
             tg.send_message(chat_id, "Update bot hanya boleh owner.")
             return
