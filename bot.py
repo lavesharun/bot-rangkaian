@@ -115,7 +115,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # Versi bot: tampil di /start dan /versi. Ini bukti update
 # benar-benar masuk di HP (bandingkan tulisan ini sesudah
 # pencet Update Online / kirim bot.py caption /update).
-VERSI_BOT = "2026-12-16-klik3tahan"
+VERSI_BOT = "2026-12-16-hapus2arah"
 # config.json diisi user sendiri di HP: bot_token + owner_id.
 # Token tidak pernah ditulis di file ini dan tidak pernah dicetak.
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
@@ -4115,14 +4115,15 @@ def hapus_isi_kolom(elemen=None, tap=None, run=None, tidur=None,
                     baca=None):
     """Kosongkan kolom teks di layar. Kembalikan elemen kolomnya.
 
-    Cara manusia: tahan lama di kolomnya sampai menu
-    "Pilih semua / Select all" muncul, pencet itu, lalu
-    hapus. Menu tidak muncul (aplikasi beda) = cadangan
-    hapus dua arah dari posisi kursor: tahan hapus ke
-    kiri + Del sebanyak huruf, lalu forward delete ke
-    kanan sebanyak huruf. Sesudahnya struktur dibaca
-    ulang; masih ada isi = ulangi, maks 3 putaran.
-    Kolom ambigu/tidak ketemu = lempar RuntimeError.
+    Cara paling pasti di HP user: hapus dua arah dari
+    posisi kursor. Klik 2x/3x dan tahan lama dari bot
+    ditolak aplikasi (pakai tangan mau), Ctrl+A dan
+    pindah ujung juga tidak diterima, jadi tidak dipakai.
+    Bot pencet kolomnya, hapus ke kiri sebanyak huruf
+    + cadangan, lalu hapus ke kanan sebanyak itu juga.
+    Di mana pun kursornya, isi habis. Sesudahnya
+    struktur dibaca ulang; masih sisa = ulangi maks
+    3 putaran. Tombol Batalkan dicek terus di loop.
     """
     tap = tap or tap_screen
     run = run or run_su
@@ -4150,46 +4151,14 @@ def hapus_isi_kolom(elemen=None, tap=None, run=None, tidur=None,
         isi = str(kolom.get("tulisan") or "")
         if not isi:
             return kolom
-        # Klik 2x di kolom: kata kepilih + menu
-        # "Pilih semua" muncul (tahan lama tidak jalan
-        # di HP user, klik 2x cara cadangannya).
-        # Dua tap dalam SATU perintah shell: tap terpisah
-        # lewat su satu-satu terlalu lambat, aplikasi
-        # bacanya dua klik biasa bukan klik 2x.
-        run("input tap %d %d; input tap %d %d" % (x, y, x, y))
-        tidur(1)
-        pilih = None
-        try:
-            layar = baca()
-        except Exception:
-            layar = []
-        for nama in ("Pilih semua", "Select all",
-                     "Pilih Semua", "SELECT ALL"):
-            ketemu = cari_elemen_struktur(layar, nama)
-            ketemu = [e for e in ketemu if e.get("tengah")]
-            if ketemu:
-                pilih = ketemu[0]
-                break
-        if pilih is not None:
-            px, py = pilih["tengah"]
-            tap(px, py)
-            tidur(0.5)
-            run("input keyevent 67")  # hapus yang kepilih
-        else:
-            # Menu tidak muncul: tutup menu apa pun yang
-            # mungkin kebuka, lalu hapus dua arah.
-            run("input keyevent 4")  # Back
-            tidur(0.5)
-            tap(x, y)
-            tidur(0.5)
-            run("input keyevent --longpress 67")
-            for _ in range(len(isi) + 10):
-                cek_batal()
-                run("input keyevent 67")
-            run("input keyevent --longpress 112")
-            for _ in range(len(isi) + 10):
-                cek_batal()
-                run("input keyevent 112")
+        jumlah = len(isi) + 20
+        # Satu perintah shell berisi semua Del: jauh lebih
+        # cepat daripada su satu-satu per huruf.
+        run("for i in $(seq 1 %d); do input keyevent 67; "
+            "done" % jumlah)
+        cek_batal()
+        run("for i in $(seq 1 %d); do input keyevent 112; "
+            "done" % jumlah)
         tidur(0.5)
         try:
             kolom_baru = cari_kolom_teks(baca())
