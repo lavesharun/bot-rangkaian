@@ -115,7 +115,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # Versi bot: tampil di /start dan /versi. Ini bukti update
 # benar-benar masuk di HP (bandingkan tulisan ini sesudah
 # pencet Update Online / kirim bot.py caption /update).
-VERSI_BOT = "2026-12-16-menu-rapi3"
+VERSI_BOT = "2026-12-16-batalkan"
 # config.json diisi user sendiri di HP: bot_token + owner_id.
 # Token tidak pernah ditulis di file ini dan tidak pernah dicetak.
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
@@ -4279,8 +4279,31 @@ def stop_rangkaian_keyboard():
     Bukan tombol menu utama: menu utama tetap 7 tombol.
     """
     return {"inline_keyboard": [[
-        {"text": "⏹️ Stop Rangkaian",
+        {"text": "⏹️ Batalkan",
          "callback_data": "aksi:stoprangkaian"}]]}
+
+
+class _TgBatal:
+    """Pembungkus Telegram: tombol Batalkan di tiap langkah.
+
+    Pesan langkah rangkaian (diawali "Langkah") otomatis
+    ditempeli tombol ⏹️ Batalkan, jadi user bisa
+    membatalkan dari pesan langkah mana pun, tidak cuma
+    pesan mulai. Pesan lain lewat apa adanya.
+    """
+
+    def __init__(self, tg):
+        self._tg = tg
+
+    def send_message(self, chat_id, text, reply_markup=None):
+        if reply_markup is None and \
+                str(text).startswith("Langkah "):
+            reply_markup = stop_rangkaian_keyboard()
+        return self._tg.send_message(
+            chat_id, text, reply_markup=reply_markup)
+
+    def __getattr__(self, nama):
+        return getattr(self._tg, nama)
 
 
 def _daftar_rangkaian_aktif(stop_event, nama, chat_id, sumber):
@@ -4298,6 +4321,127 @@ def _hapus_rangkaian_aktif(stop_event):
         if rangkaian_stop_event is stop_event:
             rangkaian_stop_event = None
             rangkaian_aktif_info.clear()
+
+
+class AksiDibatalkan(Exception):
+    """Aksi manual dibatalkan user lewat tombol Batalkan."""
+
+
+aksi_batal_event = None
+aksi_batal_info = {}
+aksi_batal_lock = threading.Lock()
+
+
+class _TgAksi:
+    """Pembungkus Telegram buat aksi manual yang bisa dibatalkan.
+
+    Pesan progres (diawali "Lagi") ditempeli tombol
+    ⏹️ Batalkan. Kalau user membatalkan, kiriman berikutnya
+    (pesan/foto hasil) dibatalkan dengan AksiDibatalkan,
+    jadi aksi berhenti di titik aman berikutnya dan tidak
+    lanjut pencet-pencet.
+    """
+
+    def __init__(self, tg, event):
+        self._tg = tg
+        self._event = event
+
+    def _cek(self):
+        if self._event.is_set():
+            raise AksiDibatalkan()
+
+    def send_message(self, chat_id, text, reply_markup=None):
+        if reply_markup is None and \
+                str(text).startswith("Lagi"):
+            reply_markup = stop_rangkaian_keyboard()
+        else:
+            self._cek()
+        return self._tg.send_message(
+            chat_id, text, reply_markup=reply_markup)
+
+    def send_photo(self, chat_id, photo_bytes, caption):
+        self._cek()
+        return self._tg.send_photo(chat_id, photo_bytes, caption)
+
+    def __getattr__(self, nama):
+        return getattr(self._tg, nama)
+
+
+def jalankan_aksi_async(tg, chat_id, nama, func):
+    """Jalanin aksi manual di thread, bisa dibatalkan.
+
+    Polling Telegram tetap bebas, jadi tombol Batalkan /
+    perintah /batal bisa masuk selagi aksi jalan (tandai,
+    pencet, tap, ocr, struktur, screenshot, buka, dst).
+    """
+    global aksi_batal_event
+    event = threading.Event()
+    with aksi_batal_lock:
+        aksi_batal_event = event
+        aksi_batal_info.clear()
+        aksi_batal_info.update({"nama": nama, "chat_id": chat_id})
+
+    def pekerja():
+        global aksi_batal_event
+        try:
+            func(_TgAksi(tg, event), chat_id)
+        except AksiDibatalkan:
+            try:
+                tg.send_message(
+                    chat_id,
+                    "⏹️ Aksi %s dibatalkan bro, berhenti di "
+                    "titik aman. Tidak lanjut pencet-pencet."
+                    % nama,
+                    reply_markup=main_menu_keyboard())
+            except Exception:
+                pass
+        except Exception as exc:
+            print("Aksi %s gagal: %s" % (nama, exc), flush=True)
+            try:
+                tg.send_message(chat_id, "Gagal: %s" % exc,
+                                reply_markup=main_menu_keyboard())
+            except Exception:
+                pass
+        finally:
+            with aksi_batal_lock:
+                if aksi_batal_event is event:
+                    aksi_batal_event = None
+                    aksi_batal_info.clear()
+
+    threading.Thread(target=pekerja, daemon=True).start()
+    return True
+
+
+def minta_batalkan(tg, chat_id):
+    """Tombol Batalkan / /batal: batalkan aksi + rangkaian."""
+    global aksi_batal_event
+    dibatalkan = []
+    with aksi_batal_lock:
+        event = aksi_batal_event
+        nama = aksi_batal_info.get("nama")
+    if event is not None:
+        event.set()
+        dibatalkan.append(nama or "aksi")
+    if last_tandai.pop(chat_id, None):
+        dibatalkan.append("pilihan tandai")
+    with rangkaian_state_lock:
+        rangkaian_event = rangkaian_stop_event
+        rangkaian_nama = rangkaian_aktif_info.get("nama")
+    if rangkaian_event is not None:
+        rangkaian_event.set()
+        dibatalkan.append("rangkaian " + str(rangkaian_nama or ""))
+    if not dibatalkan:
+        tg.send_message(
+            chat_id,
+            "Tidak ada aksi/rangkaian yang lagi jalan bro, "
+            "jadi tidak ada yang dibatalkan.",
+            reply_markup=main_menu_keyboard())
+        return False
+    tg.send_message(
+        chat_id,
+        "⏹️ Batalkan diminta bro: %s berhenti di titik aman "
+        "berikutnya." % ", ".join(dibatalkan))
+    return True
 
 
 def minta_stop_rangkaian(tg, chat_id):
@@ -4361,6 +4505,8 @@ def _do_rangkaian_isi(tg, chat_id, langkah=None,
     """
     nama_rangkaian = (normalisasi_rangkaian(nama_rangkaian)
                       or RANGKAIAN_DEFAULT)
+    if stop_event is not None:
+        tg = _TgBatal(tg)
     nama_file = "langkah-%s.txt" % nama_rangkaian
 
     def laporan(status, berhasil, total, nomor=None, baris=None,
@@ -6060,8 +6206,8 @@ def handle_callback(tg, callback, before_restart=None):
             return
         if data == "aksi:stoprangkaian":
             tg.answer_callback_query(callback_id,
-                                     "⏹️ Stop rangkaian...")
-            minta_stop_rangkaian(tg, chat_id)
+                                     "⏹️ Batalkan...")
+            minta_batalkan(tg, chat_id)
             return
         if data == "aksi:tambahjadwal":
             tg.answer_callback_query(callback_id, "➕ Tambah Jadwal...")
@@ -6112,7 +6258,13 @@ def handle_callback(tg, callback, before_restart=None):
                                      "Pilihan tidak dikenal.")
             return
         tg.answer_callback_query(callback_id, aksi[0])
-        aksi[1](tg, chat_id)
+        if data in ("aksi:rangkaian", "aksi:jadwal",
+                    "aksi:jadwaltoggle", "aksi:delay"):
+            aksi[1](tg, chat_id)
+        else:
+            jalankan_aksi_async(
+                tg, chat_id, aksi[0].rstrip("."),
+                lambda tg2, chat2: aksi[1](tg2, chat2))
         return
     if data.startswith("delay:"):
         delay = parse_delay_callback(callback.get("data"))
@@ -6178,8 +6330,17 @@ def handle_callback(tg, callback, before_restart=None):
 # adalah satu perintah. Perintah baru ditambah sebagai if baru
 # sebelum baris terakhir "Perintah tidak dikenal".
 # Balas angka saja (tanpa /) artinya pilih nomor dari daftar /ganti.
+AKSI_ASYNC = frozenset((
+    "tandai", "pencet", "tap", "tap%", "ocr", "struktur",
+    "screenshot", "buka", "masuk", "pres", "absen",
+    "masukpres", "laporan", "addlaporan", "cekpoin",
+    "ocrangka", "izin", "back",
+))
+
+
 def handle_command(tg, chat_id, text, before_restart=None,
-                   pengirim=None, owner_id=None):
+                   pengirim=None, owner_id=None,
+                   dalam_thread=False):
     # Di tengah proses ➕ Tambah Jadwal, balasan user (jam / nama
     # profil / batal) ditangani dulu. Perintah / lain membatalkan
     # prosesnya lalu tetap dijalankan seperti biasa.
@@ -6197,7 +6358,10 @@ def handle_command(tg, chat_id, text, before_restart=None,
         number = parse_number_choice(text)
         if number is not None:
             if last_tandai.get(chat_id):
-                do_tandai_pilih(tg, chat_id, number)
+                jalankan_aksi_async(
+                    tg, chat_id, "pencet nomor tandai",
+                    lambda tg2, chat2: do_tandai_pilih(
+                        tg2, chat2, number))
                 return
             ids = last_choices.get(chat_id)
             if not ids:
@@ -6241,6 +6405,14 @@ def handle_command(tg, chat_id, text, before_restart=None,
                 % (cmd, ", ".join("/" + b for b in boleh)
                    or "(tidak ada)"))
             return
+    if cmd in AKSI_ASYNC and not dalam_thread:
+        jalankan_aksi_async(
+            tg, chat_id, "/" + cmd,
+            lambda tg2, chat2: handle_command(
+                tg2, chat2, text, before_restart=before_restart,
+                pengirim=pengirim, owner_id=owner_id,
+                dalam_thread=True))
+        return
     if cmd == "versi":
         tg.send_message(
             chat_id,
@@ -6250,8 +6422,8 @@ def handle_command(tg, chat_id, text, before_restart=None,
             "baru sudah masuk." % VERSI_BOT,
             reply_markup=main_menu_keyboard())
         return
-    if cmd in ("stop", "berhenti"):
-        minta_stop_rangkaian(tg, chat_id)
+    if cmd in ("stop", "berhenti", "batal", "batalkan"):
+        minta_batalkan(tg, chat_id)
         return
     if cmd == "izin":
         do_izin(tg, chat_id)
