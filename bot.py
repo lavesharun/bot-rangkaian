@@ -115,7 +115,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # Versi bot: tampil di /start dan /versi. Ini bukti update
 # benar-benar masuk di HP (bandingkan tulisan ini sesudah
 # pencet Update Online / kirim bot.py caption /update).
-VERSI_BOT = "2026-12-16-hapuskolom5"
+VERSI_BOT = "2026-12-16-tahan"
 # config.json diisi user sendiri di HP: bot_token + owner_id.
 # Token tidak pernah ditulis di file ini dan tidak pernah dicetak.
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
@@ -6437,7 +6437,7 @@ def handle_callback(tg, callback, before_restart=None):
 AKSI_ASYNC = frozenset((
     "tandai", "pencet", "tap", "tap%", "ocr", "struktur",
     "screenshot", "buka", "masuk", "pres", "absen", "ketik",
-    "hapuskolom",
+    "hapuskolom", "tahan",
     "masukpres", "laporan", "addlaporan", "cekpoin",
     "ocrangka", "izin", "back",
 ))
@@ -6637,6 +6637,51 @@ def handle_command(tg, chat_id, text, before_restart=None,
                 "Lihat nama tombol di layar pakai /struktur.")
             return
         do_pencet(tg, chat_id, arg.strip())
+        return
+    if cmd == "tahan":
+        # /tahan <nomor> dari /tandai, atau /tahan <x> <y>.
+        bagian = (arg or "").replace(",", " ").split()
+        titik = None
+        nama_titik = ""
+        if len(bagian) == 1 and bagian[0].isdigit() and \
+                last_tandai.get(chat_id):
+            daftar = last_tandai.get(chat_id) or []
+            nomor = int(bagian[0])
+            if 1 <= nomor <= len(daftar):
+                e = daftar[nomor - 1]
+                titik = e["tengah"]
+                nama_titik = 'nomor %d "%s"' % (
+                    nomor, e.get("tulisan") or "(tanpa tulisan)")
+        elif len(bagian) == 2:
+            titik = parse_tap_arg(arg)
+            if titik:
+                nama_titik = "titik (%d, %d)" % titik
+        if titik is None:
+            tg.send_message(
+                chat_id,
+                "Format: /tahan <nomor> sesudah /tandai, "
+                "atau /tahan <x> <y>.\n"
+                "Contoh: /tahan 3  atau  /tahan 540 1200")
+            return
+        x, y = titik
+        tg.send_message(
+            chat_id, "Lagi tahan lama %s..." % nama_titik)
+        wake_screen()
+        cek_batal()
+        run_su("input touchscreen swipe %d %d %d %d 1200"
+               % (x, y, x, y))
+        time.sleep(get_screenshot_delay())
+        try:
+            tg.send_photo(
+                chat_id, screenshot_bytes(),
+                "Sudah ditahan lama %s bro. Ini hasilnya."
+                % nama_titik)
+        except Exception as exc:
+            tg.send_message(
+                chat_id,
+                "Sudah ditahan lama %s bro.\n"
+                "Screenshot gagal: %s" % (nama_titik, exc))
+        show_main_menu(tg, chat_id)
         return
     if cmd == "hapuskolom":
         tg.send_message(chat_id, "Lagi hapus isi kolom teks...")
@@ -6954,6 +6999,7 @@ DAFTAR_PERINTAH_MENU = [
     ("tap", "Pencet titik x y"),
     ("ketik", "Ketik teks ke kolom di layar"),
     ("hapuskolom", "Hapus isi kolom teks di layar"),
+    ("tahan", "Tahan lama titik/nomor tandai"),
     ("ocr", "Baca tulisan di layar"),
     ("struktur", "Baca daftar tombol di layar"),
     ("buka", "Buka Worxspace"),
