@@ -115,7 +115,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # Versi bot: tampil di /start dan /versi. Ini bukti update
 # benar-benar masuk di HP (bandingkan tulisan ini sesudah
 # pencet Update Online / kirim bot.py caption /update).
-VERSI_BOT = "2026-12-16-menuperintah"
+VERSI_BOT = "2026-12-16-ketik"
 # config.json diisi user sendiri di HP: bot_token + owner_id.
 # Token tidak pernah ditulis di file ini dan tidak pernah dicetak.
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
@@ -6332,7 +6332,7 @@ def handle_callback(tg, callback, before_restart=None):
 # Balas angka saja (tanpa /) artinya pilih nomor dari daftar /ganti.
 AKSI_ASYNC = frozenset((
     "tandai", "pencet", "tap", "tap%", "ocr", "struktur",
-    "screenshot", "buka", "masuk", "pres", "absen",
+    "screenshot", "buka", "masuk", "pres", "absen", "ketik",
     "masukpres", "laporan", "addlaporan", "cekpoin",
     "ocrangka", "izin", "back",
 ))
@@ -6532,6 +6532,36 @@ def handle_command(tg, chat_id, text, before_restart=None,
                 "Lihat nama tombol di layar pakai /struktur.")
             return
         do_pencet(tg, chat_id, arg.strip())
+        return
+    if cmd == "ketik":
+        if not arg:
+            tg.send_message(
+                chat_id,
+                "Format: /ketik <teks yang mau diisi>\n"
+                "Contoh: /ketik Halo semua\n"
+                "Bot cari kolom teks di layar, pencet, lalu "
+                "ketik. Kalau kolomnya banyak, pencet dulu "
+                "kolom tujuannya pakai /tandai atau /pencet, "
+                "baru /ketik.")
+            return
+        tg.send_message(chat_id, "Lagi ketik ke kolom: %s" % arg)
+        wake_screen()
+        try:
+            ketik_teks(arg)
+        except Exception as exc:
+            tg.send_message(chat_id, "Ketik gagal: %s" % exc,
+                            reply_markup=main_menu_keyboard())
+            return
+        time.sleep(get_screenshot_delay())
+        try:
+            tg.send_photo(chat_id, screenshot_bytes(),
+                          "Sudah diketik ke kolom bro: %s" % arg)
+        except Exception as exc:
+            tg.send_message(
+                chat_id,
+                "Sudah diketik bro: %s\nScreenshot gagal: %s"
+                % (arg, exc))
+        show_main_menu(tg, chat_id)
         return
     if cmd == "tap":
         # /tap 540 1845 -> pencet titik bebas itu.
@@ -6797,6 +6827,7 @@ DAFTAR_PERINTAH_MENU = [
     ("tandai", "Tandai tombol di layar pakai nomor"),
     ("pencet", "Pencet tombol pakai namanya"),
     ("tap", "Pencet titik x y"),
+    ("ketik", "Ketik teks ke kolom di layar"),
     ("ocr", "Baca tulisan di layar"),
     ("struktur", "Baca daftar tombol di layar"),
     ("buka", "Buka Worxspace"),
