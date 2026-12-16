@@ -115,7 +115,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # Versi bot: tampil di /start dan /versi. Ini bukti update
 # benar-benar masuk di HP (bandingkan tulisan ini sesudah
 # pencet Update Online / kirim bot.py caption /update).
-VERSI_BOT = "2026-12-16-klik2"
+VERSI_BOT = "2026-12-16-klik2cepat"
 # config.json diisi user sendiri di HP: bot_token + owner_id.
 # Token tidak pernah ditulis di file ini dan tidak pernah dicetak.
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
@@ -4146,9 +4146,10 @@ def hapus_isi_kolom(elemen=None, tap=None, run=None, tidur=None,
         # Klik 2x di kolom: kata kepilih + menu
         # "Pilih semua" muncul (tahan lama tidak jalan
         # di HP user, klik 2x cara cadangannya).
-        tap(x, y)
-        tidur(0.15)
-        tap(x, y)
+        # Dua tap dalam SATU perintah shell: tap terpisah
+        # lewat su satu-satu terlalu lambat, aplikasi
+        # bacanya dua klik biasa bukan klik 2x.
+        run("input tap %d %d; input tap %d %d" % (x, y, x, y))
         tidur(1)
         pilih = None
         try:
@@ -6670,9 +6671,8 @@ def handle_command(tg, chat_id, text, before_restart=None,
             chat_id, "Lagi klik 2x %s..." % nama_titik)
         wake_screen()
         cek_batal()
-        tap_screen(x, y)
-        time.sleep(0.15)
-        tap_screen(x, y)
+        run_su("input tap %d %d; input tap %d %d"
+               % (x, y, x, y))
         time.sleep(get_screenshot_delay())
         try:
             tg.send_photo(
