@@ -115,7 +115,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # Versi bot: tampil di /start dan /versi. Ini bukti update
 # benar-benar masuk di HP (bandingkan tulisan ini sesudah
 # pencet Update Online / kirim bot.py caption /update).
-VERSI_BOT = "2026-12-16-batalkan"
+VERSI_BOT = "2026-12-16-menuperintah"
 # config.json diisi user sendiri di HP: bot_token + owner_id.
 # Token tidak pernah ditulis di file ini dan tidak pernah dicetak.
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
@@ -6413,6 +6413,22 @@ def handle_command(tg, chat_id, text, before_restart=None,
                 pengirim=pengirim, owner_id=owner_id,
                 dalam_thread=True))
         return
+    if cmd == "pasangmenu":
+        if pasang_menu_perintah(tg, chat_id):
+            tg.send_message(
+                chat_id,
+                "Tombol perintah / sudah dipasang bro. "
+                "Lihat di kiri kolom pesan, pencet itu buat "
+                "pilih perintah tanpa ngetik. Kalau belum "
+                "muncul, keluar chat ini lalu masuk lagi.",
+                reply_markup=main_menu_keyboard())
+        else:
+            tg.send_message(
+                chat_id,
+                "Pasang menu perintah gagal bro, coba lagi "
+                "nanti. Perintah ketik manual tetap jalan.",
+                reply_markup=main_menu_keyboard())
+        return
     if cmd == "versi":
         tg.send_message(
             chat_id,
@@ -6766,6 +6782,55 @@ def poll_once(tg, owner_id, offset, offset_path=OFFSET_PATH,
 
 # Loop utama: bot hidup terus di Termux, nanya ke Telegram
 # "ada pesan baru?" (getUpdates), proses, ulangi. Ctrl+C berhenti.
+DAFTAR_PERINTAH_MENU = [
+    ("start", "Menu utama 7 tombol"),
+    ("bantuan", "Semua perintah, dikelompokkan"),
+    ("batal", "Batalkan aksi/rangkaian yang jalan"),
+    ("rangkaian", "Jalanin rangkaian (masuk/gas/turu/nama)"),
+    ("langkah", "Lihat isi langkah rangkaian"),
+    ("jadwal", "Lihat jadwal"),
+    ("tambahjadwal", "Tambah jadwal"),
+    ("ganti", "Ganti profil Siluman"),
+    ("simpanuser", "Simpan login aktif jadi bundle profil"),
+    ("profil", "Daftar profil"),
+    ("screenshot", "Foto layar HP"),
+    ("tandai", "Tandai tombol di layar pakai nomor"),
+    ("pencet", "Pencet tombol pakai namanya"),
+    ("tap", "Pencet titik x y"),
+    ("ocr", "Baca tulisan di layar"),
+    ("struktur", "Baca daftar tombol di layar"),
+    ("buka", "Buka Worxspace"),
+    ("statushp", "Baterai, storage, RAM"),
+    ("kalibrasi", "Ukuran layar + titik persen"),
+    ("versi", "Versi bot"),
+    ("updateonline", "Update bot dari GitHub"),
+]
+
+
+def pasang_menu_perintah(tg, chat_id=None):
+    """Pasang tombol / di kiri kolom pesan + daftar perintah.
+
+    Telegram: setMyCommands mengisi daftar yang muncul pas
+    user mengetik / atau pencet tombol menu perintah, dan
+    setChatMenuButton type=commands bikin tombol / itu
+    tampil di kiri kolom pesan (menggantikan posisi emoji
+    di chat bot ini). Gagal = dicatat, bot tetap jalan.
+    """
+    try:
+        tg.call("setMyCommands", {
+            "commands": json.dumps([
+                {"command": nama, "description": ket}
+                for nama, ket in DAFTAR_PERINTAH_MENU])})
+        params = {"menu_button": json.dumps({"type": "commands"})}
+        if chat_id is not None:
+            params["chat_id"] = chat_id
+        tg.call("setChatMenuButton", params)
+        return True
+    except Exception as exc:
+        print("Pasang menu perintah gagal: %s" % exc, flush=True)
+        return False
+
+
 def main():
     cfg = load_config()
     global IZIN_PER_ORANG
@@ -6775,6 +6840,7 @@ def main():
     screenshot_delay = load_delay()
     tg = Telegram(cfg["bot_token"])
     me = tg.call("getMe")
+    pasang_menu_perintah(tg)
     print("Bot rangkaian jalan: @%s versi %s. Owner-only %d. "
           "Jadwal %s: %s. Ctrl+C untuk berhenti."
           % (me.get("username", "?"), VERSI_BOT, cfg["owner_id"],
