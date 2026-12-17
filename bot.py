@@ -87,6 +87,12 @@
 #        lama tidak ditimpa tanpa konfirmasi tombol, dan
 #        tetap disimpan sebagai shared_prefs.bak-<waktu>.
 #        Owner saja. Siluman v2.28 tidak diubah.
+#  21. matilayar (2026-12-18) <- /matilayar matikan layar HP
+#        sekarang juga (alias /matikanlayar). Beda dengan
+#        /layarmati nyala|mati yang mengatur layar mati
+#        sendiri habis rangkaian. Kalau rangkaian/aksi lagi
+#        jalan, /matilayar ditolak biar tugas tidak rusak.
+#        Menu utama tetap 7 tombol.
 # Komentar diawali tanda #. Baris komentar tidak dijalankan Python,
 # jadi aman dibaca/ditambah. Hati-hati cuma sama baris tanpa #.
 
@@ -115,7 +121,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # Versi bot: tampil di /start dan /versi. Ini bukti update
 # benar-benar masuk di HP (bandingkan tulisan ini sesudah
 # pencet Update Online / kirim bot.py caption /update).
-VERSI_BOT = "2026-12-16-hapus2arah"
+VERSI_BOT = "2026-12-18-matilayar"
 # config.json diisi user sendiri di HP: bot_token + owner_id.
 # Token tidak pernah ditulis di file ini dan tidak pernah dicetak.
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
@@ -2319,6 +2325,7 @@ MENU = ("Bot rangkaian Siluman\n"
         "/tambahjadwal — jadwal baru\n"
         "/ganti — pilih profil\n"
         "/screenshot — foto layar HP\n"
+        "/matilayar — matikan layar sekarang\n"
         "/jadwalmati /jadwalnyala\n"
         "/updateonline — update bot\n\n"
         "/simpanuser — simpan login baru\n"
@@ -2366,7 +2373,8 @@ BANTUAN = (
     "/tap x y, /tap% x y, /tandai, /ocr\n"
     "/ocrangka, /logangka, /kalibrasi\n"
     "/statushp — baterai, storage, RAM\n"
-    "/layarmati nyala|mati\n"
+    "/matilayar — matikan layar sekarang\n"
+    "/layarmati nyala|mati — mati sendiri habis rangkaian\n"
     "/pasangboot — nyala sendiri habis restart\n"
     "/delay — jeda screenshot\n\n"
     "🔄 UPDATE\n"
@@ -2836,6 +2844,7 @@ RANGKAIAN_TERLARANG = frozenset((
     "tambahlangkah", "hapuslangkah", "buatrangkaian",
     "hapusrangkaian", "kirimlangkah", "terimalangkah",
     "diagram", "statushp", "rollback", "layarmati",
+    "matilayar", "matikanlayar", "layaroff",
     "ocrangka", "logangka", "pasangboot", "kalibrasi",
     "simpanuser",
     "versi",
@@ -3606,12 +3615,58 @@ def do_layarmati(tg, chat_id, arg):
                     reply_markup=main_menu_keyboard())
 
 
-def matikan_layar_nanti(jeda=3):
+def matikan_layar_nanti(jeda=3, tg=None, chat_id=None):
     """Matikan layar sesudah jeda, di thread terpisah."""
     def kerja():
         time.sleep(jeda)
-        run_su("input keyevent 223")  # 223 = tombol sleep
+        rc, _out, err = run_su("input keyevent 223")
+        if rc != 0 and tg is not None and chat_id is not None:
+            try:
+                tg.send_message(
+                    chat_id,
+                    "🌙 Matikan layar gagal bro (rc=%d). %s"
+                    % (rc, (err or "").strip()[:200]),
+                    reply_markup=main_menu_keyboard())
+            except Exception:
+                pass
     threading.Thread(target=kerja, daemon=True).start()
+
+
+def do_matilayar(tg, chat_id):
+    """ /matilayar: matikan layar HP sekarang juga.
+
+    Ditolak kalau rangkaian/aksi manual lagi jalan, biar
+    tugas yang sedang pencet-pencet tidak rusak di tengah.
+    """
+    with rangkaian_state_lock:
+        rangkaian_jalan = rangkaian_stop_event is not None
+        nama_rangkaian = rangkaian_aktif_info.get("nama")
+    with aksi_batal_lock:
+        aksi_jalan = aksi_batal_event is not None
+        nama_aksi = aksi_batal_info.get("nama")
+    if rangkaian_jalan or aksi_jalan:
+        tugas = ("rangkaian %s" % nama_rangkaian
+                 if rangkaian_jalan else str(nama_aksi or "aksi"))
+        tg.send_message(
+            chat_id,
+            "🌙 Belum bisa matikan layar bro, %s lagi jalan. "
+            "Tunggu selesai atau kirim /stop dulu, baru "
+            "/matilayar." % tugas,
+            reply_markup=main_menu_keyboard())
+        return False
+    try:
+        rc, out, _err = run_su("dumpsys power")
+        if rc == 0 and screen_is_awake(out) is False:
+            tg.send_message(chat_id, "🌙 Layar sudah mati bro.",
+                            reply_markup=main_menu_keyboard())
+            return True
+    except Exception:
+        pass
+    tg.send_message(chat_id,
+                    "🌙 Siap bro, layar dimatikan sekarang.",
+                    reply_markup=main_menu_keyboard())
+    matikan_layar_nanti(jeda=2, tg=tg, chat_id=chat_id)
+    return True
 
 
 def do_rollback(tg, chat_id, before_restart=None,
@@ -6784,6 +6839,9 @@ def handle_command(tg, chat_id, text, before_restart=None,
     if cmd == "layarmati":
         do_layarmati(tg, chat_id, arg)
         return
+    if cmd in ("matilayar", "matikanlayar", "layaroff"):
+        do_matilayar(tg, chat_id)
+        return
     if cmd == "ocrangka":
         do_ocrangka(tg, chat_id)
         return
@@ -6983,6 +7041,7 @@ DAFTAR_PERINTAH_MENU = [
     ("struktur", "Baca daftar tombol di layar"),
     ("buka", "Buka Worxspace"),
     ("statushp", "Baterai, storage, RAM"),
+    ("matilayar", "Matikan layar HP sekarang"),
     ("kalibrasi", "Ukuran layar + titik persen"),
     ("versi", "Versi bot"),
     ("updateonline", "Update bot dari GitHub"),
